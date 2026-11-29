@@ -1,0 +1,132 @@
+import ftplib
+import hashlib
+import html
+import io
+import os
+from pathlib import Path
+import re
+import ssl
+import sys
+from urllib.parse import urlsplit
+
+version, version_name, output = sys.argv[1:]
+if not re.fullmatch(r"\d{2}", version) or not re.fullmatch(r"[\d.]+", version_name):
+    raise SystemExit("Invalid release number")
+
+output = Path(output)
+run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+apk = f"RakatCounter-{version}.apk"
+digest = hashlib.sha256((output / apk).read_bytes()).hexdigest()
+app_cert = (output / "signature.txt").read_text().strip()
+fa = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+def page(title, body, style, home, footer=""):
+    return f"""<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title><link rel="stylesheet" href="{style}"></head><body>
+<header><a class="brand" href="{home}"><span>◈</span>رکعت‌شمار</a></header>
+<main>{body}</main><footer><span>رکعت‌شمار · اندروید</span>{footer}</footer></body></html>""".encode()
+
+def app_page(prefix, archive, stylesheet, home, footer):
+    number = version.translate(fa)
+    return page("رکعت‌شمار برای اندروید", f"""
+<section class="hero"><div>
+  <span class="badge">اندروید · نسخهٔ {number}</span>
+  <h1>رکعت‌شمار</h1>
+  <p class="lead">رکعت‌های نماز را با کالیبره‌کردن حرکت گوشی بشمارید و پیش از استفاده، نتیجه را در یک جلسهٔ تمرین بررسی کنید.</p>
+  <div class="actions"><a class="cta" href="{prefix}{apk}" download>دانلود APK نسخهٔ {number}</a><a href="{archive}">آرشیو نسخه‌ها</a></div>
+  <p class="meta">اندروید ۸ به بالا · نسخهٔ {version_name} · شمارش آزمایشی و بی‌صدا</p>
+</div><figure><img src="{prefix}screen.png" alt="اسکرین‌شات واقعی صفحهٔ شمارش در اندروید"><figcaption>صفحهٔ شمارش · نسخهٔ {number}</figcaption></figure></section>
+<section class="grid">
+<article><h2>شمارش رکعت</h2><p>رکعت پس از سجدهٔ دوم ثبت می‌شود. نماز واجب یا نافله را از داخل برنامه انتخاب کنید.</p></article>
+<article><h2>کالیبراسیون جیب</h2><p>برای شلوار، پیراهن و عبا، نمونه‌های حرکت را جداگانه ذخیره کنید.</p></article>
+<article><h2>آزمایش حسگرها</h2><p>دریافت حرکت، مجاورت، نور و سطح صدای میکروفن را روی همان دستگاه بررسی کنید.</p></article>
+</section>
+<p class="meta"><a href="{prefix}signing-certificate.pem">گواهی عمومی امضا</a> · <a href="{prefix}SHA256SUMS">SHA-256 فایل نصب</a><br><code>{html.escape(app_cert)}</code></p>
+<p class="meta">این نسخه در حالت باز بودن برنامه شمارش می‌کند. تشخیص ذکر، زمان‌بندی اذان و پخش خودکار جماعت در این نسخه در دسترس نیست.</p>
+""", stylesheet, home, footer)
+
+def names(ftp):
+    return {entry.rstrip("/").rsplit("/", 1)[-1] for entry in ftp.nlst()}
+
+def fetch(ftp, remote):
+    content = io.BytesIO()
+    ftp.retrbinary("RETR " + remote, content.write)
+    return content.getvalue()
+
+def upload(ftp, remote, data):
+    ftp.storbinary("STOR " + remote, io.BytesIO(data))
+    if fetch(ftp, remote) != data:
+        raise RuntimeError("Transfer verification failed")
+
+def replace(ftp, remote, data):
+    stage = remote + ".pending-" + run
+    upload(ftp, stage, data)
+    ftp.rename(stage, remote)
+    if fetch(ftp, remote) != data:
+        raise RuntimeError("Published file differs")
+
+server = os.environ["FTP_SERVER"].strip()
+address = urlsplit(server if "://" in server else "//" + server)
+if not address.hostname or address.scheme not in ("", "ftp", "ftps"):
+    raise SystemExit("Invalid FTP endpoint")
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+
+snapshot = {name: (output / name).read_bytes() for name in
+    (apk, "screen.png", "signature.txt", "signing-certificate.pem")}
+snapshot["style.css"] = Path("site/style.css").read_bytes()
+snapshot["sahel.woff2"] = Path("site/sahel.woff2").read_bytes()
+snapshot["sahel-license.txt"] = Path("site/sahel-license.txt").read_bytes()
+snapshot["SHA256SUMS"] = f"{digest}  {apk}\n".encode()
+snapshot["index.html"] = app_page("", "../", "style.css", "../../", '<a href="../">همهٔ نسخه‌ها</a>')
+
+stage = "FTP login"
+try:
+    with ftplib.FTP_TLS(context=context, timeout=45) as ftp:
+        ftp.connect(address.hostname, address.port or 21)
+        ftp.login(os.environ["FTP_USER"], os.environ["FTP_PASS"])
+        ftp.prot_p()
+        if address.path:
+            ftp.cwd(address.path)
+        root = ftp.pwd()
+        stage = "preserve FTP test"
+        if "ftp-test.html" not in names(ftp):
+            upload(ftp, "ftp-test.html", fetch(ftp, "index.html"))
+        stage = "create immutable version"
+        if "t" not in names(ftp):
+            ftp.mkd("t")
+        ftp.cwd("t")
+        versions = sorted(name for name in names(ftp) if re.fullmatch(r"\d{2}", name))
+        if version in versions:
+            if any(fetch(ftp, f"{version}/{name}") != data for name, data in snapshot.items()):
+                raise RuntimeError("Version exists with different bytes; increment the version")
+        else:
+            expected = f"{int(versions[-1]) + 1:02}" if versions else "00"
+            if version != expected:
+                raise RuntimeError("Version must be the next number in the archive")
+            pending = "pending-" + run
+            ftp.mkd(pending)
+            for name, data in snapshot.items():
+                upload(ftp, f"{pending}/{name}", data)
+            ftp.rename(pending, version)
+            versions.append(version)
+        if versions[-1] != version:
+            raise RuntimeError("Latest landing must not be rolled back")
+        stage = "publish archive"
+        links = "".join(f'<article><h2><a href="{number}/">نسخهٔ {number.translate(fa)}</a></h2>'
+            f'<a href="{number}/RakatCounter-{number}.apk" download>دانلود APK</a></article>'
+            for number in reversed(versions))
+        replace(ftp, "index.html", page("آرشیو رکعت‌شمار",
+            f'<h1>نسخه‌ها</h1><div class="versions">{links}</div>', "../rakatcounter.css", "../"))
+        ftp.cwd(root)
+        stage = "publish landing"
+        replace(ftp, "rakatcounter.css", snapshot["style.css"])
+        replace(ftp, "sahel.woff2", snapshot["sahel.woff2"])
+        replace(ftp, "index.html", app_page(f"t/{version}/", "t/", "rakatcounter.css", "./",
+            '<a href="ftp-test.html">صفحهٔ تست FTP</a>'))
+        print(f"Verified index.html, t/index.html and immutable t/{version}/{apk}")
+        ftp.quit()
+except Exception as error:
+    raise SystemExit(f"FTP deployment failed at {stage} ({type(error).__name__})") from None

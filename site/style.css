@@ -1,0 +1,16 @@
+@font-face{font-family:Sahel;src:url(sahel.woff2) format("woff2");font-display:swap}
+:root{color-scheme:dark;--ink:#101716;--panel:#192825;--line:#324a43;--cream:#f4efe0;--muted:#b5c8bd;--gold:#ebcf91}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 0,#213a30 0,transparent 58%),var(--ink);color:var(--cream);font:1rem/1.85 Sahel,Tahoma,sans-serif}
+a{color:var(--gold);text-underline-offset:.22em}header,main,footer{width:min(1120px,calc(100% - 36px));margin:auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;padding:20px 0;border-bottom:1px solid var(--line);gap:1em}
+footer{border-top:1px solid var(--line);border-bottom:0;font-size:.85rem;color:var(--muted)}
+.brand{font-size:1.2rem;text-decoration:none;font-weight:700}.brand span{margin-left:.5rem}
+main{padding:clamp(26px,6vw,64px) 0}.hero{display:grid;grid-template-columns:1.15fr .85fr;gap:clamp(26px,6vw,72px);align-items:center}
+h1{font-size:clamp(2.4rem,7vw,5rem);line-height:1.18;margin:.25em 0}h2{font-size:1.3rem;margin:.1em 0}.lead{font-size:1.16rem;max-width:44ch;color:var(--muted)}
+.badge{color:var(--gold);font-size:.91rem}.actions{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin:1.8em 0}
+.cta{padding:.72em 1.3em;border-radius:14px;background:var(--gold);color:var(--ink);text-decoration:none;font-weight:700}.cta:hover{background:#f6e2b6}
+figure{margin:0;text-align:center;display:grid;place-items:center}figure img{width:min(100%,296px);height:auto;border-radius:30px;border:1px solid var(--line);box-shadow:0 24px 70px #0008}
+figcaption{margin-top:.75rem;color:var(--muted);font-size:.85rem}.grid{margin-top:44px;display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+article{padding:20px;border-radius:18px;background:var(--panel);border:1px solid var(--line)}article p{margin:.5em 0;color:var(--muted)}
+.meta{font-size:.9rem;color:var(--muted)}.meta code{overflow-wrap:anywhere}.versions{display:grid;gap:14px;margin-top:2em}
+a:focus-visible{outline:2px solid var(--gold);outline-offset:5px}@media(max-width:700px){.hero,.grid{grid-template-columns:1fr}.hero{gap:26px}h1{font-size:3rem}}

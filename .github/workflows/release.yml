@@ -1,0 +1,52 @@
+name: Publish Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['release/*.apk', 'release/*/*.b64']
+permissions:
+  contents: write
+concurrency:
+  group: rakatcounter-ftp-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify package and signer
+        run: bash tools/verify-release.sh
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-android-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Android APK and capture screen
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash tools/emulator-check.sh
+      - name: Publish GitHub release and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum "dist/RakatCounter-${VERSION}.apk" | sed 's@dist/@@' > dist/SHA256SUMS
+          if gh release view "v${VERSION_NAME}" >/dev/null 2>&1; then
+            gh release download "v${VERSION_NAME}" --pattern "RakatCounter-${VERSION}.apk" --dir existing
+            cmp "existing/RakatCounter-${VERSION}.apk" "dist/RakatCounter-${VERSION}.apk"
+            gh release download "v${VERSION_NAME}" --pattern "screen.png" --dir existing
+            cp existing/screen.png dist/screen.png
+          else
+            gh release create "v${VERSION_NAME}" dist/* --target "$GITHUB_SHA" --title "RakatCounter ${VERSION_NAME}" --notes "Signed Android APK and emulator screenshot. FTP snapshot t/${VERSION}/."
+          fi
+      - name: Publish immutable FTP snapshot and landing
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+        run: python3 tools/publish.py "$VERSION" "$VERSION_NAME" dist
