@@ -43,5 +43,8 @@ jobs:
                   ftp.retrlines("LIST", lambda line: None)
                   ftp.quit()
               print("PASS: verified TLS, login and directory listing")
+          except ssl.SSLCertVerificationError as error:
+              print(f"Certificate verification code: {error.verify_code}")
+              raise SystemExit("FAIL: server identity could not be verified") from None
           except Exception as error:
               raise SystemExit(f"FAIL at {stage} ({type(error).__name__})") from None
