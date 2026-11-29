@@ -1,0 +1,47 @@
+name: FTP smoke
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/ftp-smoke.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify FTP login and directory access over TLS
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+        shell: python
+        run: |
+          import ftplib
+          import os
+          import ssl
+          from urllib.parse import urlsplit
+
+          stage = "configuration"
+          try:
+              server = os.environ["FTP_SERVER"].strip()
+              address = urlsplit(server if "://" in server else "//" + server)
+              if not address.hostname or address.scheme not in ("", "ftp", "ftps"):
+                  raise ValueError()
+              with ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=15) as ftp:
+                  stage = "connection"
+                  ftp.connect(address.hostname, address.port or 21)
+                  stage = "TLS negotiation"
+                  ftp.auth()
+                  stage = "login"
+                  ftp.login(os.environ["FTP_USER"], os.environ["FTP_PASS"])
+                  ftp.prot_p()
+                  stage = "directory access"
+                  if address.path:
+                      ftp.cwd(address.path)
+                  ftp.pwd()
+                  ftp.retrlines("LIST", lambda line: None)
+                  ftp.quit()
+              print("PASS: verified TLS, login and directory listing")
+          except Exception as error:
+              raise SystemExit(f"FAIL at {stage} ({type(error).__name__})") from None
