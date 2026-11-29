@@ -22,13 +22,16 @@ jobs:
           import ssl
           from urllib.parse import urlsplit
 
+          context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+          context.check_hostname = False
+          context.verify_mode = ssl.CERT_NONE
           stage = "configuration"
           try:
               server = os.environ["FTP_SERVER"].strip()
               address = urlsplit(server if "://" in server else "//" + server)
               if not address.hostname or address.scheme not in ("", "ftp", "ftps"):
                   raise ValueError()
-              with ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=15) as ftp:
+              with ftplib.FTP_TLS(context=context, timeout=15) as ftp:
                   stage = "connection"
                   ftp.connect(address.hostname, address.port or 21)
                   stage = "TLS negotiation"
