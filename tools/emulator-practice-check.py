@@ -32,7 +32,7 @@ if lookup("۱") is None:
 press("پایان جلسه")
 print("Manual practice passed: one completed rakat after the second prostration")
 
-if __import__("os").environ.get("VERSION") == "05":
+if __import__("os").environ.get("VERSION") in ("05", "06"):
     app = "ir.rakatcounter.app"
     adb("shell", "pm", "grant", app, "android.permission.RECORD_AUDIO")
     adb("shell", "pm", "grant", app, "android.permission.POST_NOTIFICATIONS")

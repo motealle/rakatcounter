@@ -26,6 +26,13 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private var peaked = 0f
     private var endedAt = 0L
     private var previousElapsed = 0L
+    private var previousVector: Motion? = null
+    private var heldUntil = 0L
+    private var rebase = false
+    private var candidateAfter: Long? = null
+    private var candidatePhase = -1
+    var diagnostic = ""
+        private set
     private data class Step(val guess: Guess, val vector: Motion?)
     private val past = mutableListOf<Step>()
     private val future = ArrayDeque<Step>()
@@ -36,13 +43,15 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     val canRedo get() = future.isNotEmpty()
     fun speech(at: Long, phrase: PrayerWord) { wordAt = at; word = phrase }
 
-    fun manual(at: Long, current: Motion? = null): Guess? {
+    fun manual(at: Long): Guess? {
         if (finished) return null
         val redo = future.removeFirstOrNull()
-        val item = redo?.let { Step(it.guess.copy(elapsed = at, manual = true, dwell = at - endedAt), it.vector) } ?:
+        val item = redo?.let { Step(it.guess.copy(elapsed = at, manual = true, dwell = at - endedAt), null) } ?:
             Step(Guess(at, phase, stages[phase], 0f, 0f, 0f, 0f, false, false,
-                manual = true, dwell = at - endedAt), current)
+                manual = true, dwell = at - endedAt), null)
         commit(item)
+        rebase = true
+        heldUntil = at + 650
         return item.guess
     }
 
@@ -53,8 +62,10 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         completed = past.size / stages.size
         references.clear()
         past.forEach { entry -> entry.vector?.let { references[entry.guess.stage] = it } }
-        settled = past.lastOrNull()?.vector
+        settled = past.lastOrNull { it.vector != null }?.vector
         reset(at)
+        rebase = true
+        heldUntil = at + 1000
         return step.guess
     }
 
@@ -62,7 +73,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         past.add(item)
         if (item.vector != null && !floor) {
             settled = item.vector
-            references[phase] = item.vector
+            val prior = references[phase]
+            if (prior == null || prior.angle(item.vector) <= 28f) references[phase] = item.vector
         }
         if (phase == stages.lastIndex) completed++
         phase = (phase + 1) % stages.size
@@ -74,6 +86,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         movedAt = -1
         peakedAt = -1
         peaks.clear()
+        candidateAfter = null
         wordAt = -10000
     }
     var phase = 0
@@ -99,22 +112,35 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             quietAt = -1
             movedAt = -1
         }
+        val delta = now - previousElapsed
+        val drift = if (vector != null && delta in 25..200) {
+            previousVector?.angle(vector)?.div(delta.toFloat()) ?: 0f
+        } else 0f
+        previousVector = vector
         previousElapsed = now
-        val moving = e.motion > .24f
+        val moving = e.motion > .24f || (!floor && drift > .022f)
         if (moving) {
             if (movedAt < 0 || now - previousMove > 850) movedAt = now
             previousMove = now
             quietAt = -1
         } else if (quietAt < 0) quietAt = now
         val stable = quietAt >= 0 && now - quietAt >= 430
+        if (now < heldUntil) return null
+        if (!floor && rebase) {
+            if (!stable || vector == null) return null
+            settled = vector
+            rebase = false
+            movedAt = -1
+        }
         val angle = if (vector != null) settled?.angle(vector) ?: 0f else 0f
-        val recentMove = movedAt >= 0 && now - previousMove <= 1600 && previousMove - movedAt >= 180
+        val recentMove = movedAt >= 0 && now - previousMove <= 1600 && previousMove - movedAt >= 120
         val reference = when (phase) { 2 -> references[0]; 5 -> references[3]; else -> references[phase] }
         val fit = if (reference != null && vector != null) (1f - reference.angle(vector) / 46f).coerceIn(0f, 1f) else .40f
         val pocket = e.near == true || e.dark == true
+        val nearby = reference != null && fit >= .62f
         val movement = if (!floor && stable && recentMove)
-            ((angle - 7) / 35f).coerceIn(0f, 1f) * (.68f + .25f * fit + if (pocket) .07f else 0f) else 0f
-        val voice = if (peakedAt >= 0 && now - peakedAt in 0..950) peaked else 0f
+            ((angle - 4) / 24f).coerceIn(0f, 1f) * (.79f + .17f * fit + if (pocket) .04f else 0f) else 0f
+        val voice = if (peakedAt >= 0 && now - peakedAt in 0..1400) peaked else 0f
         val repeated = peaks.size >= 3 && now - peaks.last().first <= 1050 &&
             peaks.zipWithNext().takeLast(2).all { (a,b) ->
                 b.first-a.first in 480..1900 && abs(a.second-b.second) < .22f
@@ -131,11 +157,46 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val score = if (opening && !floor && stable && vector != null) .75f else if (floor)
             (.81f * voice * voiceWeight + .16f * timing + rhythm + bonus)
         else (.70f * movement * motionWeight + .31f * voice * voiceWeight + .16f * timing + bonus + rhythm)
-        val required = if (floor) .70f else .57f
-        val inconsistent = !floor && reference != null && vector != null && fit < .18f && voice < .72f
-        if (inconsistent || dwell < window.min || score < required ||
-            (!floor && !opening && movement < .29f) ||
-            (floor && (voice < .65f || moving || (postureWords && !lexical) || (repeated && !lexical)))) return null
+        val readiness = when {
+            dwell < window.min -> "حداقل مکث"
+            floor && voice < .65f -> "در انتظار پالس گفتار"
+            floor && moving -> "گوشی در حال حرکت است"
+            floor && (postureWords || repeated) && !lexical -> "ذکرِ موضع جاری"
+            !floor && !opening && (!stable || !recentMove) -> "در انتظار حرکت و سکون"
+            !floor && !opening && movement < .24f -> "تغییر زاویه کافی نیست"
+            else -> ""
+        }
+        if (readiness.isNotEmpty()) {
+            diagnostic = readiness
+            candidateAfter = null
+            return null
+        }
+        // Early standing speech can be recitation or qunut. Hold for stronger evidence.
+        val earlyReading = phase == 1 && dwell < window.mean * .52
+        val strongMotion = movement >= .56f
+        val strongVoice = voice >= .77f && (lexical || !earlyReading)
+        val required = if (floor) .72f else .48f
+        val supported = if (floor) strongVoice else opening && stable && vector != null ||
+            strongMotion || (nearby && movement >= .34f) || (movement >= .29f && voice >= .65f)
+        val uncertainty = !floor && earlyReading && !lexical && voice < .65f &&
+            (reference == null || !nearby)
+        if (!supported || uncertainty || score < required) {
+            diagnostic = if (uncertainty || (floor && earlyReading)) "قیام ادامه دارد؛ قرینهٔ رکوع کافی نیست"
+                else "شواهد برای تغییر کافی نیست"
+            candidateAfter = null
+            return null
+        }
+        if (floor && !lexical) {
+            val due = candidateAfter
+            if (due == null || candidatePhase != phase) {
+                candidateAfter = now + 320
+                candidatePhase = phase
+                diagnostic = "در حال بررسی پالس صوتی"
+                return null
+            }
+            if (now < due) return null
+        }
+        diagnostic = ""
         val accepted = Guess(now, phase, stages[phase], score.coerceAtMost(1f), movement, voice, timing,
             repeated, pocket, words = heard?.title.orEmpty(), dwell = dwell)
         future.clear()

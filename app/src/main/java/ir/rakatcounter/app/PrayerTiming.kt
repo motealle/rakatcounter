@@ -20,7 +20,7 @@ internal object PrayerTiming {
     fun key(stage: Int, rakat: Int, target: Int): String = when {
         stage == 1 && rakat == 0 -> "first-reading"
         stage == 1 && rakat == 1 -> "second-reading"
-        stage == 0 && rakat == 2 && target == 4 -> "middle-seating"
+        stage == 0 && rakat == 2 && target >= 3 -> "middle-seating"
         stage == 0 && rakat == 0 -> "opening"
         else -> "stage-$stage"
     }
@@ -28,16 +28,16 @@ internal object PrayerTiming {
     fun window(stage: Int, rakat: Int, target: Int, learned: Map<String, Long>): TimingWindow {
         val key = key(stage, rakat, target)
         val prior = when (key) {
-            "opening" -> TimingWindow(4200, 3100, 11000)
-            "first-reading" -> TimingWindow(50000, 8500, 95000)
-            "second-reading" -> TimingWindow(50000, 8500, 110000)
-            "middle-seating" -> TimingWindow(19500, 6500, 40000)
+            "opening" -> TimingWindow(4200, 1200, 11000)
+            "first-reading" -> TimingWindow(50000, 5400, 95000)
+            "second-reading" -> TimingWindow(50000, 5400, 110000)
+            "middle-seating" -> TimingWindow(19500, 4200, 40000)
             "stage-0" -> TimingWindow(5550, 1700, 14000)
-            "stage-1" -> TimingWindow(18300, 6500, 47000)
-            "stage-2" -> TimingWindow(4150, 1850, 10500)
-            "stage-3" -> TimingWindow(3360, 1250, 9000)
-            "stage-4" -> TimingWindow(6910, 2400, 16000)
-            else -> TimingWindow(2690, 1000, 9500)
+            "stage-1" -> TimingWindow(18300, 4600, 47000)
+            "stage-2" -> TimingWindow(4150, 1250, 10500)
+            "stage-3" -> TimingWindow(3360, 750, 9000)
+            "stage-4" -> TimingWindow(6910, 1550, 16000)
+            else -> TimingWindow(2690, 700, 9500)
         }
         return prior.adjusted(learned[key])
     }

@@ -44,6 +44,7 @@ internal class AcousticEvidence(private val segment: ((ByteArray) -> Unit)? = nu
                 if (history.size > 45) history.removeFirst()
                 if (index % 5 == 0) floor = history.sorted()[(history.size - 1) / 5].coerceAtLeast(.0012f)
                 var harmonic = 0.0
+                bestLag = 0
                 if (rms > floor * 1.6 && power > 0 && slope / power < .83) {
                     for (lag in 38..176 step 3) {
                         var a = 0.0
@@ -64,6 +65,7 @@ internal class AcousticEvidence(private val segment: ((ByteArray) -> Unit)? = nu
                 if (!voiced) {
                     gap++
                     if (gap >= 3) onset = true
+                    if (gap >= 2) { voiceFrames = 0; strength = 0f }
                 } else {
                     gap = 0
                     if (voiceFrames == 0) lastStart = index

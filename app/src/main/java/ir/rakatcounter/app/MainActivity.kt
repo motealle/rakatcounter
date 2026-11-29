@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var revision by mutableIntStateOf(0)
     private var canUndo by mutableStateOf(false)
     private var canRedo by mutableStateOf(false)
+    private var diagnostic by mutableStateOf("")
     private var speechText by mutableStateOf("")
     private var transcript by mutableStateOf(false)
     private var latestManual by mutableStateOf(false)
@@ -181,6 +182,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         canUndo = session.canUndo
                         canRedo = session.canRedo
                         speechText = session.speechText
+                        diagnostic = session.diagnostic
                         latestManual = session.trace?.guesses?.lastOrNull()?.manual == true
                         active = session.active
                         prayer = session.prayer
@@ -538,7 +540,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                     Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
-                Label("در انتظار $expected", Muted, 15)
+                Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 15)
+                if (diagnostic.isNotBlank() && completed < goal) Label(diagnostic, Muted, 12)
                 if (transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { command(PrayerSession.PREVIOUS) }, enabled = canUndo,

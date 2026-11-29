@@ -43,7 +43,7 @@ internal data class SessionView(
     val mode: SessionMode = SessionMode.Silent, val microphone: Boolean = false,
     val history: List<String> = emptyList(), val trace: LabRun? = null,
     val stage: Int = -1, val revision: Int = 0, val canUndo: Boolean = false,
-    val canRedo: Boolean = false, val speechText: String = ""
+    val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = ""
 )
 
 class PrayerSession : Service(), SensorEventListener {
@@ -110,7 +110,7 @@ class PrayerSession : Service(), SensorEventListener {
             if (elapsed - lastFrame >= 180) {
                 lastFrame = elapsed
                 frames.add(sample)
-                if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(session.floor, true))
+                if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(session.floor, true), diagnostic = tracker.diagnostic)
             }
             tracker.update(sample, vector)?.let { accepted(it, tracker, now) }
             if (request != null) handler.postDelayed(this, 65)
@@ -280,7 +280,7 @@ class PrayerSession : Service(), SensorEventListener {
         val session = request ?: return
         val now = SystemClock.elapsedRealtime()
         if (forward) {
-            tracker.manual(now - startedAt, current)?.let { accepted(it, tracker, now) }
+            tracker.manual(now - startedAt)?.let { accepted(it, tracker, now) }
         } else {
             tracker.undo(now - startedAt) ?: return
             handler.removeCallbacks(finishGrace)
