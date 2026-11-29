@@ -13,6 +13,7 @@ import android.media.MediaRecorder
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -94,7 +95,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         sensors = getSystemService(SensorManager::class.java)
         loadProfile(places.first())
         setContent {
@@ -287,7 +288,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF172A25), Ink, Ink)))) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 620.dp)
                 .align(Alignment.TopCenter).padding(horizontal = 20.dp)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(46.dp).background(Panel, CircleShape).border(1.dp, Line, CircleShape),
                         contentAlignment = Alignment.Center) { Label("◈", Gold, 25) }
                     Spacer(Modifier.width(12.dp))
@@ -296,11 +297,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label("همراه نماز و تمرین", Muted, 13)
                     }
                     Surface(shape = CircleShape, color = Panel) {
-                        Label("نسخهٔ ۰۰", Gold, 12, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                        Label("نسخهٔ ${fa(getString(R.string.snapshot_number))}", Gold, 12, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     when (tab) {
                         0 -> Counter()
                         1 -> Calibration()
@@ -330,8 +331,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 Label(if (active && demo) "تمرین دستی" else "نماز $prayer", Cream, 18, true)
                 Label("●  حالت بی‌صدا", Mint, 12)
             }
-            Box(Modifier.fillMaxWidth().height(184.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(170.dp)) {
+            Box(Modifier.fillMaxWidth().height(153.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(144.dp)) {
                     val inset = 7.dp.toPx()
                     val edge = size.width - inset * 2
                     for (part in 0 until goal) {
@@ -342,7 +343,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     drawCircle(Color(0xFF263B34), radius = size.width * .41f, style = Stroke(1.dp.toPx()))
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Label(fa(completed), Cream, 58, true)
+                    Label(fa(completed), Cream, 49, true)
                     Label("از ${fa(goal)} رکعت", Muted, 14)
                 }
             }
@@ -466,4 +467,6 @@ private fun Label(text: String, color: Color, size: Int, bold: Boolean = false,
         fontFamily = Sahel, textAlign = align, lineHeight = (size + 8).sp)
 }
 
-private fun fa(n: Int) = n.toString().map { if (it in '0'..'9') "۰۱۲۳۴۵۶۷۸۹"[it - '0'] else it }.joinToString("")
+private fun fa(n: Int) = fa(n.toString())
+
+private fun fa(value: String) = value.map { if (it in '0'..'9') "۰۱۲۳۴۵۶۷۸۹"[it - '0'] else it }.joinToString("")

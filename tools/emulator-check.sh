@@ -5,13 +5,20 @@ adb shell wm density 440
 adb shell settings put system font_scale 1.0
 adb shell settings put global sysui_demo_allowed 1
 adb shell am broadcast -a com.android.systemui.demo -e command clock -e hhmm 0941
-adb install "dist/RakatCounter-$VERSION.apk"
+if (( 10#$VERSION > 0 )); then
+    printf -v previous '%02d' "$((10#$VERSION - 1))"
+    if [[ -f "release/$previous.apk" ]]; then
+        adb install "release/$previous.apk"
+    fi
+fi
+adb install -r "dist/RakatCounter-$VERSION.apk"
 adb shell am start -W -n ir.rakatcounter.app/.MainActivity
 for attempt in {1..15}; do
     adb shell uiautomator dump /sdcard/rakatcounter-view.xml >/dev/null
     if adb shell cat /sdcard/rakatcounter-view.xml | grep -Fq 'رکعت‌شمار'; then
         adb exec-out screencap -p > dist/screen.png
         test "$(wc -c < dist/screen.png)" -ge 15000
+        python3 tools/emulator-practice-check.py
         exit 0
     fi
     sleep 1

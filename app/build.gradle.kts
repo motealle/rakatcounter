@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.0.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
 }
+val releaseVersion = rootProject.file("release/version.txt").readText().trim().split(Regex("\\s+"))
+val snapshotNumber = releaseVersion[0].toInt()
 android {
     namespace = "ir.rakatcounter.app"
     compileSdk = 35
@@ -10,8 +12,9 @@ android {
         applicationId = "ir.rakatcounter.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = snapshotNumber + 1
+        versionName = releaseVersion[1]
+        resValue("string", "snapshot_number", releaseVersion[0])
     }
     buildTypes {
         release { isMinifyEnabled = true; isShrinkResources = true
