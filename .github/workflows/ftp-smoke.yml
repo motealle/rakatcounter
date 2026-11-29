@@ -18,6 +18,7 @@ jobs:
         shell: python
         run: |
           import ftplib
+          import io
           import os
           import ssl
           from urllib.parse import urlsplit
@@ -44,6 +45,39 @@ jobs:
                       ftp.cwd(address.path)
                   ftp.pwd()
                   ftp.retrlines("LIST", lambda line: None)
+                  stage = "publish test index"
+                  try:
+                      ftp.cwd("public_html")
+                      print("Web root: public_html")
+                  except ftplib.error_perm:
+                      print("Web root: configured FTP directory")
+
+                  folder = "rakatcounter-ftp-test-" + os.environ["GITHUB_RUN_ID"]
+                  ftp.mkd(folder)
+                  ftp.cwd(folder)
+                  page = """<!doctype html>
+                  <html lang="fa" dir="rtl">
+                  <meta charset="utf-8">
+                  <meta name="viewport" content="width=device-width, initial-scale=1">
+                  <title>تست انتشار رکعت‌شمار</title>
+                  <style>
+                    *{box-sizing:border-box} body{margin:0;min-height:100dvh;display:grid;place-items:center;
+                    background:#102a26;color:#f5efe1;font:1rem/1.85 Tahoma,sans-serif;padding:1.5rem}
+                    main{width:min(100%,32rem);padding:clamp(1.5rem,6vw,3rem);background:#173b34;
+                    border:1px solid #547366;border-radius:1.5rem} small{color:#ebcd8e}
+                    h1{margin:.5rem 0;font-size:clamp(1.8rem,7vw,3rem)} p{margin:0;color:#dfebe1}
+                  </style>
+                  <main><small>رکعت‌شمار</small><h1>تست انتشار موفق بود</h1>
+                  <p>این صفحهٔ آزمایشی از طریق FTPS روی هاست بارگذاری شده است.</p></main>
+                  </html>
+                  """.encode("utf-8")
+                  ftp.storbinary("STOR index.html", io.BytesIO(page))
+                  stage = "verify uploaded index"
+                  actual = io.BytesIO()
+                  ftp.retrbinary("RETR index.html", actual.write)
+                  if actual.getvalue() != page:
+                      raise ValueError("Uploaded index differs from source")
+                  print(f"Verified relative path: /{folder}/")
                   ftp.quit()
               print("PASS: verified TLS, login and directory listing")
           except ssl.SSLCertVerificationError as error:
