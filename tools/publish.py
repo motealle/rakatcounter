@@ -35,7 +35,7 @@ def app_page(prefix, archive, stylesheet, home, footer):
   <h1>رکعت‌شمار</h1>
   <p class="lead">رکعت‌های نماز را با کالیبره‌کردن حرکت گوشی بشمارید و پیش از استفاده، نتیجه را در یک جلسهٔ تمرین بررسی کنید.</p>
   <div class="actions"><a class="cta" href="{prefix}{apk}" download>دانلود APK نسخهٔ {number}</a><a href="{archive}">آرشیو نسخه‌ها</a></div>
-  <p class="meta">اندروید ۸ به بالا · نسخهٔ {version_name} · شمارش آزمایشی و بی‌صدا</p>
+  <p class="meta">اندروید ۸ به بالا · نسخهٔ {version_name} · شمارش با صفحهٔ خاموش و آزمون مکبّر</p>
 </div><figure><img src="{prefix}screen.png" alt="اسکرین‌شات واقعی صفحهٔ شمارش در اندروید"><figcaption>صفحهٔ شمارش · نسخهٔ {number}</figcaption></figure></section>
 <section class="grid">
 <article><h2>شمارش رکعت</h2><p>رکعت پس از سجدهٔ دوم ثبت می‌شود. نماز واجب یا نافله را از داخل برنامه انتخاب کنید.</p></article>
@@ -43,7 +43,7 @@ def app_page(prefix, archive, stylesheet, home, footer):
 <article><h2>آزمایش حسگرها</h2><p>دریافت حرکت، مجاورت، نور و سطح صدای میکروفن را روی همان دستگاه بررسی کنید.</p></article>
 </section>
 <p class="meta"><a href="{prefix}signing-certificate.pem">گواهی عمومی امضا</a> · <a href="{prefix}SHA256SUMS">SHA-256 فایل نصب</a><br><code>{html.escape(app_cert)}</code></p>
-<p class="meta">این نسخه در حالت باز بودن برنامه شمارش می‌کند. تشخیص ذکر، زمان‌بندی اذان و پخش خودکار جماعت در این نسخه در دسترس نیست.</p>
+<p class="meta">شمارش پس از شروع جلسه با صفحهٔ خاموش ادامه می‌یابد. پیشنهاد نماز از اوقات محاسباتی شهر استفاده می‌کند. مکبّر بلوتوث به ثبت نمونهٔ صدا، آزمون خاموش و آزمایش بلندگو نیاز دارد.</p>
 """, stylesheet, home, footer)
 
 def names(ftp):
