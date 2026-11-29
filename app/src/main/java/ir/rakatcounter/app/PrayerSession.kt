@@ -67,10 +67,14 @@ class PrayerSession : Service(), SensorEventListener {
     private var lastMotion = 0L
     private var lastPhrase = 0L
     private var mutedUntil = 0L
-    private var output: BluetoothCueOutput? = null
+    private var output: RoutedCueOutput? = null
     private var listener: CueListener? = null
     private var phase = 0
     private var shadowCues = 0
+    private var melody: MelodyPlayer? = null
+    private var acceptedMoves = 0
+    private var voiceHits = 0
+    private var startedAt = 0L
     private var lastCue = 0L
     private var clips = emptyMap<Cue, ShortArray>()
     private val watchdog = object : Runnable {
@@ -118,6 +122,11 @@ class PrayerSession : Service(), SensorEventListener {
         val useMic = session.listen && checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         request = session
+        startedAt = SystemClock.elapsedRealtime()
+        if (session.mode == SessionMode.Silent && session.prayer != "نافله" &&
+            getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("melody-enabled", true)) {
+            melody = MelodyPlayer(this)
+        }
         state.value = SessionView(active = true, prayer = session.prayer, position = "جلسه آماده است",
             expected = Pose.Standing.title, mode = session.mode, microphone = useMic,
             output = if (session.mode == SessionMode.Bluetooth) "بلوتوث مسلح" else session.mode.label)
@@ -154,13 +163,14 @@ class PrayerSession : Service(), SensorEventListener {
             val storage = CueClips(this)
             if (session.mode == SessionMode.Bluetooth && useMic && gyroAvailable && session.device != null) {
                 clips = Cue.entries.mapNotNull { cue -> storage.input(cue)?.let { cue to it } }.toMap()
-                if (clips.size == Cue.entries.size) output = BluetoothCueOutput(audio, session.device)
+                if (clips.size == Cue.entries.size) output = RoutedCueOutput(audio, session.device)
             }
             if (session.mode == SessionMode.Bluetooth && output == null) mute("پخش برقرار نشد. شمارش بی‌صداست.")
             if (useMic) listener = CueListener(storage) { heard ->
                 handler.post {
                     val now = SystemClock.elapsedRealtime()
                     if (request != null && now >= mutedUntil && heard != null) {
+                        voiceHits++
                         lastPhrase = now
                         log("قرینهٔ صوتی · ${heard.label}")
                     }
@@ -211,8 +221,19 @@ class PrayerSession : Service(), SensorEventListener {
         state.value = state.value.copy(completed = tracker.completed, position = name,
             expected = if (tracker.finished) "" else tracker.next.title)
         log(name)
+        acceptedMoves++
+        val tone = when (phase) {
+            0 -> Melody.Begin.takeIf { acceptedMoves == 1 }
+            1 -> Melody.Bow
+            2 -> Melody.Rise
+            3 -> Melody.Sajda
+            4 -> Melody.Sit
+            else -> if (tracker.finished) Melody.Done else Melody.Count
+        }
+        tone?.let { melody?.play(it) }
         val cue = when (phase) {
-            0, 5 -> null
+            0 -> null
+            5 -> Cue.Takbir.takeUnless { tracker.finished }
             2 -> Cue.Rise
             else -> Cue.Takbir
         }
@@ -227,7 +248,11 @@ class PrayerSession : Service(), SensorEventListener {
         val confirmed = gyroAvailable && pocketSince != 0L && now - pocketSince >= 1200L &&
             lastPhrase != 0L && now - lastPhrase in 0..1800 && now - lastCue >= 1200L
         if (mode == SessionMode.Shadow) {
-            if (confirmed) shadowCues++
+            if (confirmed) {
+                shadowCues++
+                lastCue = now
+                lastPhrase = 0
+            }
             log(if (confirmed) "آزمون · ${cue.label}" else "آزمون · پخش رد شد، قرینه ناکافی")
             return
         }
@@ -274,6 +299,8 @@ class PrayerSession : Service(), SensorEventListener {
     private fun mute(message: String) {
         output?.mute()
         output = null
+        melody?.stop()
+        melody = null
         state.value = state.value.copy(output = message)
         log(message)
         if (request != null) notifyStatus()
@@ -283,6 +310,10 @@ class PrayerSession : Service(), SensorEventListener {
         val session = request
         if (session != null) {
             val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
+            if (prefs.getBoolean("feedback-auto", false)) runCatching {
+                FeedbackOutbox.auto(this, completed, session.target, state.value.completed, acceptedMoves,
+                    voiceHits, (SystemClock.elapsedRealtime() - startedAt) / 1000)
+            }
             val edit = prefs.edit()
             if (completed && session.prayer != "نافله") {
                 val key = "done-${ZonedDateTime.now(iranZone).toLocalDate()}"
@@ -295,13 +326,15 @@ class PrayerSession : Service(), SensorEventListener {
             edit.putString("last-report", (listOf("${session.prayer} · ${state.value.completed} رکعت", message) +
                 state.value.history.asReversed()).joinToString("\n")).apply()
         }
-        shutdown()
+        shutdown(stopMelody = !completed)
         state.value = state.value.copy(active = false, position = message, expected = "", microphone = false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private fun shutdown() {
+    private fun shutdown(stopMelody: Boolean = true) {
+        if (stopMelody) melody?.stop()
+        melody = null
         request = null
         engine = null
         sensors.unregisterListener(this)

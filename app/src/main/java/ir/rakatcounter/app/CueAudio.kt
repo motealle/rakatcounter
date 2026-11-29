@@ -9,6 +9,8 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -166,9 +168,18 @@ internal fun AudioManager.bluetoothOutputs(): List<AudioDeviceInfo> =
                 it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
     }
 
-internal class BluetoothCueOutput(private val manager: AudioManager, private val deviceId: Int) {
+internal class RoutedCueOutput(
+    private val manager: AudioManager, private val deviceId: Int, private val bluetooth: Boolean = true
+) {
+    private fun candidates() = if (bluetooth) manager.bluetoothOutputs()
+        else manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+
+    @Volatile private var playing: AudioTrack? = null
     @Volatile private var generation = 0
-    fun mute() { generation++ }
+    fun mute() {
+        generation++
+        runCatching { playing?.setVolume(0f) }
+    }
 
     fun play(clip: ShortArray, onResult: (Boolean) -> Unit) {
         val ticket = ++generation
@@ -179,7 +190,7 @@ internal class BluetoothCueOutput(private val manager: AudioManager, private val
     }
 
     private fun stream(clip: ShortArray, ticket: Int): Boolean {
-        val device = manager.bluetoothOutputs().firstOrNull { it.id == deviceId } ?: return false
+        val device = candidates().firstOrNull { it.id == deviceId } ?: return false
         val output = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -189,8 +200,13 @@ internal class BluetoothCueOutput(private val manager: AudioManager, private val
                 AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)))
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         fun routed() = generation == ticket && output.routedDevice?.id == deviceId
-        fun available() = manager.bluetoothOutputs().any { it.id == deviceId }
+        fun available() = candidates().any { it.id == deviceId }
+        val routing = android.media.AudioRouting.OnRoutingChangedListener {
+            if (!routed()) runCatching { output.setVolume(0f) }
+        }
         try {
+            playing = output
+            output.addOnRoutingChangedListener(routing, Handler(Looper.getMainLooper()))
             if (!output.setPreferredDevice(device)) return false
             output.setVolume(0f)
             output.play()
@@ -213,6 +229,8 @@ internal class BluetoothCueOutput(private val manager: AudioManager, private val
             }
             return true
         } finally {
+            if (playing === output) playing = null
+            output.removeOnRoutingChangedListener(routing)
             output.setVolume(0f)
             runCatching { output.pause(); output.flush() }
             output.release()

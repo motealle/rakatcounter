@@ -8,6 +8,11 @@ import re
 import ssl
 import sys
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from datetime import datetime, timezone
+import json
+import uuid
 
 version, version_name, output = sys.argv[1:]
 if not re.fullmatch(r"\d{2}", version) or not re.fullmatch(r"[\d.]+", version_name):
@@ -16,6 +21,7 @@ if not re.fullmatch(r"\d{2}", version) or not re.fullmatch(r"[\d.]+", version_na
 output = Path(output)
 run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
 apk = f"RakatCounter-{version}.apk"
+feedback_enabled = int(version) >= 3
 digest = hashlib.sha256((output / apk).read_bytes()).hexdigest()
 app_cert = (output / "signature.txt").read_text().strip()
 fa = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -29,6 +35,8 @@ def page(title, body, style, home, footer=""):
 
 def app_page(prefix, archive, stylesheet, home, footer):
     number = version.translate(fa)
+    extra = ("<p>بیپ‌های ملودیک قابل‌آزمایش و بازخورد اختیاری در بخش تنظیمات در دسترس‌اند.</p>"
+        if feedback_enabled else "")
     return page("رکعت‌شمار برای اندروید", f"""
 <section class="hero"><div>
   <span class="badge">اندروید · نسخهٔ {number}</span>
@@ -43,6 +51,7 @@ def app_page(prefix, archive, stylesheet, home, footer):
 <article><h2>آزمایش حسگرها</h2><p>دریافت حرکت، مجاورت، نور و سطح صدای میکروفن را روی همان دستگاه بررسی کنید.</p></article>
 </section>
 <p class="meta"><a href="{prefix}signing-certificate.pem">گواهی عمومی امضا</a> · <a href="{prefix}SHA256SUMS">SHA-256 فایل نصب</a><br><code>{html.escape(app_cert)}</code></p>
+{extra}
 <p class="meta">شمارش پس از شروع جلسه با صفحهٔ خاموش ادامه می‌یابد. پیشنهاد نماز از اوقات محاسباتی شهر استفاده می‌کند. مکبّر بلوتوث به ثبت نمونهٔ صدا، آزمون خاموش و آزمایش بلندگو نیاز دارد.</p>
 """, stylesheet, home, footer)
 
@@ -121,6 +130,31 @@ try:
         replace(ftp, "index.html", page("آرشیو رکعت‌شمار",
             f'<h1>نسخه‌ها</h1><div class="versions">{links}</div>', "../rakatcounter.css", "../"))
         ftp.cwd(root)
+        if feedback_enabled:
+            stage = "publish feedback endpoint"
+            if "feedback-store" not in names(ftp):
+                ftp.mkd("feedback-store")
+            replace(ftp, "feedback-store/.htaccess", Path("site/feedback/deny.htaccess").read_bytes())
+            replace(ftp, "feedback.php", Path("site/feedback/feedback.php").read_bytes())
+            stage = "verify public HTTPS feedback"
+            probe = str(uuid.uuid4())
+            request = Request("https://rc.motealle.ir/feedback.php",
+                json.dumps({"id": probe, "version": version, "kind": "probe"}).encode(),
+                {"content-type": "application/json"}, method="POST")
+            with urlopen(request, timeout=20) as response:
+                if response.status != 201 or json.load(response).get("id") != probe:
+                    raise RuntimeError("Probe rejected")
+            events = "feedback-store/events-" + datetime.now(timezone.utc).date().isoformat() + ".php"
+            if probe.encode() not in fetch(ftp, events):
+                raise RuntimeError("Probe was not persisted")
+            try:
+                with urlopen("https://rc.motealle.ir/" + events, timeout=15):
+                    raise RuntimeError("Feedback log is publicly readable")
+            except HTTPError as e:
+                if e.code not in (403, 404):
+                    raise
+            print("Verified HTTPS feedback submission, FTP persistence and non-public event log")
+
         stage = "publish landing"
         replace(ftp, "rakatcounter.css", snapshot["style.css"])
         replace(ftp, "sahel.woff2", snapshot["sahel.woff2"])
