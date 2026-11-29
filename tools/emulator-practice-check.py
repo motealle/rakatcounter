@@ -31,3 +31,22 @@ if lookup("۱") is None:
     raise RuntimeError("Five guided movements did not register one rakat")
 press("پایان جلسه")
 print("Manual practice passed: one completed rakat after the second prostration")
+
+if __import__("os").environ.get("VERSION") == "05":
+    app = "ir.rakatcounter.app"
+    adb("shell", "pm", "grant", app, "android.permission.RECORD_AUDIO")
+    adb("shell", "pm", "grant", app, "android.permission.POST_NOTIFICATIONS")
+    if lookup("شروع شمارش با حسگر") is None:
+        adb("shell", "input", "swipe", "540", "1530", "540", "760", "350")
+    press("شروع شمارش با حسگر")
+    press("جلو")
+    press("عقب")
+    press("انجام دوباره")
+    if lookup("قیام") is None and lookup("رکوع") is None:
+        raise RuntimeError("Session control did not restore a posture")
+    press("تایم‌لاین زنده")
+    if lookup("حرکت") is None:
+        raise RuntimeError("Live timeline has no movement lane")
+    press("شمارش")
+    press("پایان جلسه")
+    print("Live session correction and timeline passed")

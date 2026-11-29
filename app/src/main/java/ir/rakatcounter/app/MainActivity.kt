@@ -24,6 +24,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -118,6 +123,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         preferences.getStringSet("done-${clock.toLocalDate()}", emptySet()).orEmpty()
     )
     private var demoIndex = 0
+    private var stage by mutableIntStateOf(-1)
+    private var revision by mutableIntStateOf(0)
+    private var canUndo by mutableStateOf(false)
+    private var canRedo by mutableStateOf(false)
+    private var speechText by mutableStateOf("")
+    private var transcript by mutableStateOf(false)
+    private var latestManual by mutableStateOf(false)
     private var floor by mutableStateOf(false)
     private var useVoice by mutableStateOf(true)
     private var hapticMoves by mutableStateOf(true)
@@ -149,6 +161,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         useVoice = preferences.getBoolean("lab-voice", true)
         hapticMoves = preferences.getBoolean("haptic-moves", true)
         trace = traces.latest()
+        transcript = preferences.getBoolean("lab-transcript", false)
         city = preferences.getInt("city", 0).coerceIn(prayerCities.indices)
         cityChosen = preferences.contains("city")
         offset = preferences.getInt("time-offset", 0).coerceIn(-30, 30)
@@ -163,6 +176,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 PrayerSession.view.collect { session ->
                     if (session.prayer.isNotBlank() && !demo) {
                         session.trace?.let { trace = it }
+                        stage = session.stage
+                        revision = session.revision
+                        canUndo = session.canUndo
+                        canRedo = session.canRedo
+                        speechText = session.speechText
+                        latestManual = session.trace?.guesses?.lastOrNull()?.manual == true
                         active = session.active
                         prayer = session.prayer
                         completed = session.completed
@@ -441,8 +460,21 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun Screen() {
+        val flash = remember { Animatable(0f) }
+        LaunchedEffect(revision) {
+            if (revision > 0 && active && !latestManual) {
+                flash.snapTo(.22f)
+                flash.animateTo(0f, tween(560))
+            }
+        }
         BackHandler(tab != 0 && !active) { if (microphone) stopMicrophone(); tab = 0 }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF172A25), Ink, Ink)))) {
+            if (flash.value > 0f) {
+                val color = if (stage in listOf(1, 3, 5)) Gold else Mint
+                Box(Modifier.fillMaxSize().zIndex(1f).background(
+                    Brush.verticalGradient(listOf(color.copy(alpha = flash.value), Color.Transparent,
+                        color.copy(alpha = flash.value * .45f)))))
+            }
             Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 620.dp)
                 .align(Alignment.TopCenter).padding(horizontal = 20.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -490,6 +522,43 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun Counter() {
+        if (active && !demo) {
+            PanelCard {
+                val icon = when (stage) {
+                    1 -> R.drawable.pose_ruku
+                    3, 5 -> R.drawable.pose_sajda
+                    4 -> R.drawable.pose_quud
+                    else -> R.drawable.pose_qiyam
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Label(position, Cream, 29, true)
+                        Label("${fa(completed)} از ${fa(goal)} رکعت · $prayer", Gold, 17, true)
+                    }
+                    Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
+                }
+                Label("در انتظار $expected", Muted, 15)
+                if (transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { command(PrayerSession.PREVIOUS) }, enabled = canUndo,
+                        modifier = Modifier.weight(1f).heightIn(min = 60.dp)) { Label("عقب", Gold, 20, true) }
+                    Button(onClick = { command(PrayerSession.NEXT) },
+                        enabled = completed < goal || canRedo,
+                        modifier = Modifier.weight(1f).heightIn(min = 60.dp)) {
+                        Label(if (canRedo) "انجام دوباره" else "جلو", Ink, 20, true)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { tab = 1 }) { Label("تایم‌لاین زنده", Gold, 14) }
+                TextButton(onClick = ::finishSession) { Label("پایان جلسه", Gold, 14) }
+            }
+            if (mode == SessionMode.Bluetooth) {
+                OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
+            }
+            return
+        }
         PanelCard {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Label(if (active && demo) "تمرین دستی" else "نماز $prayer", Cream, 18, true)
@@ -578,32 +647,28 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             } else {
                 val all = run.samples
                 var slice by remember(run.id) { mutableFloatStateOf(1f) }
-                val maxTime = all.last().elapsed
-                val end = if (active) maxTime else maxOf(0L, (maxTime * slice).toLong())
+                var follow by remember(run.id) { mutableStateOf(true) }
+                val maxTime = maxOf(all.last().elapsed, run.guesses.lastOrNull()?.elapsed ?: 0L)
+                val end = if (follow) maxTime else (maxTime * slice).toLong()
                 val begin = (end - 30_000L).coerceAtLeast(0)
                 val window = all.filter { it.elapsed in begin..end }
-                Label("حرکت سبز · شدت صدا زرد · کف صوت خاکستری · رخداد سفید", Muted, 12)
-                Canvas(Modifier.fillMaxWidth().height(140.dp).background(Ink, RoundedCornerShape(12.dp))) {
-                    fun x(time: Long) = (time - begin) / (end - begin).coerceAtLeast(1).toFloat() * size.width
-                    fun series(color: Color, value: (Evidence) -> Float) {
-                        window.zipWithNext().forEach { (left, right) ->
-                            fun y(sample: Evidence) = size.height * (.94f - .88f * value(sample).coerceIn(0f, 1f))
-                            drawLine(color, Offset(x(left.elapsed), y(left)), Offset(x(right.elapsed), y(right)), 2f)
-                        }
-                    }
-                    series(Mint) { it.motion / 2f }
-                    series(Gold) { it.sound * 9 }
-                    series(Muted) { it.noise * 9 }
-                    for (guess in run.guesses.filter { it.elapsed in begin..end }) {
-                        drawLine(Cream.copy(alpha = .65f), Offset(x(guess.elapsed), 0f),
-                            Offset(x(guess.elapsed), size.height), 2f)
-                    }
+                val visible = run.guesses.filter { it.elapsed in begin..end }
+                val audioTop = window.maxOfOrNull { maxOf(it.sound, it.noise) }?.coerceAtLeast(.015f) ?: .015f
+                LayoutDirectionTimeline {
+                    TimelineLane("حرکت", Mint, begin, end, window, visible) { it.motion / 2f }
+                    TimelineLane("زاویه", Color(0xFF9CC9EE), begin, end, window, visible) { it.tilt / 180f }
+                    TimelineLane("شدت صدا", Gold, begin, end, window, visible) { it.sound / audioTop }
+                    TimelineLane("کف نویز", Color(0xFFC6A8DD), begin, end, window, visible) { it.noise / audioTop }
+                    TimelineLane("دوره‌مندی", Color(0xFFF6BEA9), begin, end, window, visible) { it.voice }
+                    TimelineLane("مجاورت", Color(0xFFB9D7AA), begin, end, window, visible) { if (it.near == true) 1f else 0f }
+                    TimelineLane("تاریکی", Color(0xFFB3B5E6), begin, end, window, visible) { if (it.dark == true) 1f else 0f }
                 }
                 Label("${fa((begin/1000).toInt())} تا ${fa((end/1000).toInt())} ثانیه", Muted, 13)
-                if (!active && maxTime > 30_000) Slider(value = slice, onValueChange = { slice = it },
-                    valueRange = 30_000f/maxTime..1f)
-                val last = window.lastOrNull()
-                if (last != null) Label("زاویه ${fa(last.tilt.toInt())}° · صدای تناوبی ${fa((last.voice*100).toInt())}٪ · پوشیدگی ${if (last.near == true || last.dark == true) "بله" else "نامشخص"}", Muted, 12)
+                val earliest = maxOf(30_000L, all.first().elapsed)
+                if (maxTime > earliest) Slider(value = if (follow) 1f else slice.coerceAtLeast(earliest.toFloat()/maxTime),
+                    onValueChange = { slice = it; follow = it >= .999f },
+                    valueRange = earliest.toFloat()/maxTime..1f)
+                if (active && !follow) TextButton(onClick = { follow = true }) { Label("بازگشت به دادهٔ زنده", Gold, 13) }
                 if (!active) TextButton(onClick = {
                     val raw = runCatching { traces.export(run) }.getOrNull() ?: return@TextButton
                     val file = java.io.File(cacheDir, "exports/trace-${run.id}.json")
@@ -623,7 +688,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             PanelCard {
                 Label("${guess.name} · ثانیهٔ ${fa((guess.elapsed/1000).toInt())}", Cream, 16, true)
                 Label("امتیاز ${fa((guess.score*100).toInt())} از ۱۰۰ · حرکت ${fa((guess.movement*100).toInt())} · صدا ${fa((guess.voice*100).toInt())} · زمان ${fa((guess.timing*100).toInt())}", Muted, 12)
-                if (guess.repeat) Label("الگوی سه پالس صوتی", Mint, 12)
+                if (guess.repeat) Label("الگوی سه پالس هم‌شکل صوتی", Mint, 12)
+                if (guess.manual) Label("اصلاح دستی", Gold, 12)
+                if (guess.words.isNotBlank()) Label("قرینهٔ واژگانی · ${guess.words}", Mint, 12)
+                if (guess.dwell > 0) Label("مکث ${fa((guess.dwell / 1000.0).toString().take(5))} ثانیه", Muted, 12)
                 if (!active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1 to "درست بود", -1 to "خطا بود").forEach { (vote, title) ->
                         FilterChip(selected = run.votes[guess.elapsed.toString()] == vote,
@@ -723,6 +791,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         PanelCard {
             var showGuide by remember { mutableStateOf(false) }
+            Label("گفتار و بازخورد", Cream, 18, true)
+            val localAvailable = Build.VERSION.SDK_INT >= 33 &&
+                android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this@MainActivity)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(checked = transcript && localAvailable, enabled = localAvailable, onCheckedChange = {
+                    transcript = it
+                    preferences.edit().putBoolean("lab-transcript", it).apply()
+                })
+                Label("رونویسی عربی روی دستگاه · آزمایشی", Cream, 13)
+            }
+            if (!localAvailable) Label("موتور گفتار محلی در این دستگاه در دسترس نیست.", Muted, 12)
             Label("نشانه‌های ملودیک", Cream, 18, true)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Switch(checked = useVoice, onCheckedChange = {
@@ -825,6 +904,46 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             else withMicrophone(::startMicrophone)
         }
         Label("این آزمایش فقط سطح صدا را نشان می‌دهد. صدایی ذخیره نمی‌شود.", Muted, 13)
+    }
+}
+
+@Composable
+private fun LayoutDirectionTimeline(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { content() }
+    }
+}
+
+@Composable
+private fun TimelineLane(name: String, ink: Color, begin: Long, end: Long,
+    data: List<Evidence>, events: List<Guess>, value: (Evidence) -> Float) {
+    fun fraction(time: Long) = ((time - begin) / (end - begin).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    Label(name, ink, 12, modifier = Modifier.fillMaxWidth(), align = TextAlign.Right)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(54.dp).background(Ink, RoundedCornerShape(10.dp))) {
+        Canvas(Modifier.matchParentSize()) {
+            data.zipWithNext().forEach { (left, right) ->
+                fun point(it: Evidence) = Offset(fraction(it.elapsed) * size.width,
+                    size.height * (.89f - .46f * value(it).coerceIn(0f, 1f)))
+                drawLine(ink, point(left), point(right), 2f)
+            }
+            events.forEach { guess ->
+                val x = fraction(guess.elapsed) * size.width
+                drawLine(Cream.copy(alpha = .38f), Offset(x, 0f), Offset(x, size.height), 1.5f)
+            }
+        }
+        val labels = listOf("قیام", "رکوع", "برخاستن", "سجده ۱", "نشستن", "سجده ۲")
+        val width = maxWidth
+        events.forEachIndexed { i, guess ->
+            val badgeWidth = 69.dp.coerceAtMost(width)
+            val x = (width * fraction(guess.elapsed) - badgeWidth / 2).coerceIn(0.dp, width - badgeWidth)
+            val seconds = guess.elapsed / 1000
+            val time = "${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')}"
+            Label("${labels.getOrElse(guess.stage) { guess.name }} ${fa(time)}",
+                if (guess.manual) Gold else Cream, 9, modifier = Modifier
+                    .offset(x, if (i % 2 == 0) 1.dp else 21.dp).width(badgeWidth)
+                    .background(Panel, RoundedCornerShape(50)).border(1.dp, Line, RoundedCornerShape(50)),
+                align = TextAlign.Center)
+        }
     }
 }
 

@@ -41,12 +41,16 @@ internal data class SessionView(
     val active: Boolean = false, val prayer: String = "", val completed: Int = 0,
     val position: String = "", val expected: String = "", val output: String = "",
     val mode: SessionMode = SessionMode.Silent, val microphone: Boolean = false,
-    val history: List<String> = emptyList(), val trace: LabRun? = null
+    val history: List<String> = emptyList(), val trace: LabRun? = null,
+    val stage: Int = -1, val revision: Int = 0, val canUndo: Boolean = false,
+    val canRedo: Boolean = false, val speechText: String = ""
 )
 
 class PrayerSession : Service(), SensorEventListener {
     companion object {
         const val STOP = "ir.rakatcounter.app.STOP"
+        const val PREVIOUS = "ir.rakatcounter.app.PREVIOUS"
+        const val NEXT = "ir.rakatcounter.app.NEXT"
         const val MUTE = "ir.rakatcounter.app.MUTE"
         private const val channel = "prayer-session"
         private const val notificationId = 71
@@ -71,7 +75,8 @@ class PrayerSession : Service(), SensorEventListener {
     private var lastPhrase = 0L
     private var mutedUntil = 0L
     private var output: RoutedCueOutput? = null
-    private var listener: CueListener? = null
+    private var speech: LocalSpeech? = null
+    private val finishGrace = Runnable { if (engine?.finished == true) finish(true, "جلسه کامل شد") }
     private var shadowCues = 0
     private var melody: MelodyPlayer? = null
     private var acceptedMoves = 0
@@ -90,7 +95,7 @@ class PrayerSession : Service(), SensorEventListener {
     private val guesses = mutableListOf<Guess>()
 
     private fun trace(floor: Boolean, live: Boolean) = LabRun(traceId, floor,
-        if (live) frames.takeLast(360) else frames.toList(), guesses.toList())
+        if (live) frames.takeLast(360) else frames.toList(), guesses.toList(), target = request?.target ?: 4)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -143,7 +148,8 @@ class PrayerSession : Service(), SensorEventListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            STOP -> { finish(false, "جلسه پایان یافت"); return START_NOT_STICKY }
+            STOP -> { finish(engine?.finished == true, "جلسه پایان یافت"); return START_NOT_STICKY }
+            PREVIOUS, NEXT -> { correct(intent.action == NEXT); return START_NOT_STICKY }
             MUTE -> { mute("صدای مکبّر قطع شد."); return START_NOT_STICKY }
         }
         if (request != null) return START_NOT_STICKY
@@ -197,7 +203,7 @@ class PrayerSession : Service(), SensorEventListener {
                 }
             }
             val (movement, voice) = LabTrace(this).weights(session.floor)
-            engine = Fusion(session.floor, session.target, movement, voice)
+            engine = Fusion(session.floor, session.target, movement, voice, LabTrace(this).profile(session.floor))
             lastMotion = SystemClock.elapsedRealtime()
             val storage = CueClips(this)
             if (session.mode == SessionMode.Bluetooth && useMic && gyroAvailable && session.device != null) {
@@ -205,7 +211,22 @@ class PrayerSession : Service(), SensorEventListener {
                 if (clips.size == Cue.entries.size) output = RoutedCueOutput(audio, session.device)
             }
             if (session.mode == SessionMode.Bluetooth && output == null) mute("پخش برقرار نشد. شمارش بی‌صداست.")
-            if (useMic) microphone = AcousticEvidence { acoustic ->
+            if (useMic && Build.VERSION.SDK_INT >= 33 &&
+                getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("lab-transcript", false) &&
+                android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                speech = LocalSpeech(this) { raw ->
+                    if (request === session) {
+                        state.value = state.value.copy(speechText = raw.take(180))
+                        PrayerWord.match(raw)?.let { engine?.speech(SystemClock.elapsedRealtime() - startedAt, it) }
+                    }
+                }
+            }
+            val segment: ((ByteArray) -> Unit)? = speech?.let { recognizer ->
+                { bytes -> handler.post {
+                    if (request === session && SystemClock.elapsedRealtime() >= mutedUntil) recognizer.send(bytes)
+                }; Unit }
+            }
+            if (useMic) microphone = AcousticEvidence(segment) { acoustic ->
                 handler.post {
                     if (request !== session) return@post
                     a = acoustic
@@ -213,7 +234,7 @@ class PrayerSession : Service(), SensorEventListener {
                     if (acoustic.peak > 0f && now >= mutedUntil) {
                         voiceHits++
                         lastPhrase = now
-                        engine?.voice(now - startedAt, acoustic.peak)
+                        engine?.voice(now - startedAt, acoustic.peak, acoustic.timbre)
                     }
                 }
             }.also { it.start() }
@@ -254,15 +275,36 @@ class PrayerSession : Service(), SensorEventListener {
         }
     }
 
+    private fun correct(forward: Boolean) {
+        val tracker = engine ?: return
+        val session = request ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (forward) {
+            tracker.manual(now - startedAt, current)?.let { accepted(it, tracker, now) }
+        } else {
+            tracker.undo(now - startedAt) ?: return
+            handler.removeCallbacks(finishGrace)
+            guesses.removeLastOrNull()
+            acceptedMoves = guesses.size
+            val previous = guesses.lastOrNull()
+            state.value = state.value.copy(completed = tracker.completed, position = previous?.name ?: "جلسه آماده است",
+                expected = tracker.expected, trace = trace(session.floor, true), stage = previous?.stage ?: -1,
+                revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
+            log("اصلاح دستی · بازگشت")
+            notifyStatus()
+        }
+    }
+
     private fun accepted(guess: Guess, tracker: Fusion, now: Long) {
         val session = request ?: return
         val phase = guess.stage
         guesses.add(guess)
         state.value = state.value.copy(completed = tracker.completed, position = guess.name,
-            expected = tracker.expected, trace = trace(session.floor, true))
-        log(guess.name)
+            expected = tracker.expected, trace = trace(session.floor, true), stage = phase,
+            revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
+        log(if (guess.manual) "دستی · ${guess.name}" else guess.name)
         acceptedMoves++
-        if (haptic && session.mode == SessionMode.Silent && session.prayer != "نافله") {
+        if (!guess.manual && haptic && session.mode == SessionMode.Silent && session.prayer != "نافله") {
             runCatching {
                 val vibrator = if (Build.VERSION.SDK_INT >= 31)
                     getSystemService(VibratorManager::class.java).defaultVibrator
@@ -279,7 +321,7 @@ class PrayerSession : Service(), SensorEventListener {
             4 -> Melody.Sit
             else -> if (tracker.finished) Melody.Done else Melody.Count
         }
-        tone?.let {
+        tone?.takeUnless { guess.manual }?.let {
             if (melody != null) {
                 mutedUntil = now + 680
                 melody?.play(it)
@@ -291,9 +333,13 @@ class PrayerSession : Service(), SensorEventListener {
             2 -> Cue.Rise
             else -> Cue.Takbir
         }
-        if (cue != null && session.prayer != "نافله") consider(cue, session.mode, now, guess)
-        if (tracker.finished) finish(true, "جلسه کامل شد")
-        else notifyStatus()
+        if (!guess.manual && cue != null && session.prayer != "نافله") consider(cue, session.mode, now, guess)
+        if (tracker.finished) {
+            state.value = state.value.copy(expected = "پایان نماز")
+            handler.removeCallbacks(finishGrace)
+            handler.postDelayed(finishGrace, 45_000)
+        }
+        notifyStatus()
     }
 
     private fun consider(cue: Cue, mode: SessionMode, now: Long, guess: Guess) {
@@ -395,6 +441,8 @@ class PrayerSession : Service(), SensorEventListener {
         engine = null
         sensors.unregisterListener(this)
         handler.removeCallbacksAndMessages(null)
+        speech?.release()
+        speech = null
         microphone?.stop()
         microphone = null
         output?.mute()

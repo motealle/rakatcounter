@@ -1,12 +1,13 @@
 package ir.rakatcounter.app
 
 import android.media.AudioRecord
+import java.io.ByteArrayOutputStream
 import kotlin.concurrent.thread
 import kotlin.math.*
 
-internal data class Acoustic(val level: Float, val noise: Float, val voice: Float, val peak: Float)
+internal data class Acoustic(val level: Float, val noise: Float, val voice: Float, val peak: Float, val timbre: Float = 0f)
 
-internal class AcousticEvidence(private val update: (Acoustic) -> Unit) {
+internal class AcousticEvidence(private val segment: ((ByteArray) -> Unit)? = null, private val update: (Acoustic) -> Unit) {
     @Volatile private var active = true
     fun stop() { active = false }
 
@@ -23,6 +24,9 @@ internal class AcousticEvidence(private val update: (Acoustic) -> Unit) {
         var index = 0
         var gap = 5
         var onset = true
+        var bestLag = 0
+        var speechFrames = 0
+        val speech = if (segment != null) ByteArrayOutputStream() else null
         try {
             input.startRecording()
             while (active && input.read(frame, 0, frame.size, AudioRecord.READ_BLOCKING) == frame.size) {
@@ -50,7 +54,10 @@ internal class AcousticEvidence(private val update: (Acoustic) -> Unit) {
                             val y = frame[i-lag].toDouble()
                             a += x*y; b += x*x; c += y*y
                         }
-                        if (b*c > 0) harmonic = max(harmonic, a / sqrt(b*c))
+                        if (b*c > 0) {
+                            val correlation = a / sqrt(b*c)
+                            if (correlation > harmonic + .015) { harmonic = correlation; bestLag = lag }
+                        }
                     }
                 }
                 val voiced = harmonic > .54 && rms > max(.0025f, floor * 1.7f)
@@ -63,6 +70,15 @@ internal class AcousticEvidence(private val update: (Acoustic) -> Unit) {
                     voiceFrames++
                     strength = max(strength, (.43 + harmonic*.28 + ((rms/floor-2)/9).coerceIn(0f, .27f)).toFloat())
                 }
+                if (speech != null && (voiced || speech.size() > 0)) {
+                    if (voiced) speechFrames++
+                    for (value in frame) { speech.write(value.toInt() and 255); speech.write(value.toInt() ushr 8 and 255) }
+                    if (gap >= 9 || speech.size() >= rate * 6) {
+                        if (speechFrames >= 5) segment?.invoke(speech.toByteArray())
+                        speech.reset()
+                        speechFrames = 0
+                    }
+                }
                 var peak = 0f
                 if (cooldown > 0) cooldown--
                 if (onset && voiceFrames >= 3 && cooldown == 0 && index >= 20) {
@@ -74,7 +90,7 @@ internal class AcousticEvidence(private val update: (Acoustic) -> Unit) {
                 }
                 if (index - lastStart > 7) { voiceFrames = 0; strength = 0f }
                 envelope = max(rms, envelope * .82f)
-                update(Acoustic(envelope, floor, harmonic.toFloat(), peak))
+                update(Acoustic(envelope, floor, harmonic.toFloat(), peak, bestLag / 176f))
             }
         } catch (_: RuntimeException) {
             // Motion remains available when the microphone is interrupted.

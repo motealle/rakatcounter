@@ -8,9 +8,12 @@ import java.io.File
 internal class LabTrace(private val context: Context) {
     private val store = File(context.filesDir, "traces").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("prayer", Context.MODE_PRIVATE)
-    fun latest(): LabRun? = store.listFiles().orEmpty().filter { it.extension == "json" }
-        .maxByOrNull { it.name }?.let { file ->
-            runCatching {
+    private fun files() = store.listFiles().orEmpty().filter { it.extension == "json" }
+        .sortedByDescending { it.name }.take(8)
+    fun latest(): LabRun? = files().firstOrNull()?.let(::read)
+
+    private fun read(file: File): LabRun? {
+            return runCatching {
                 val root = JSONObject(file.readText())
                 fun rows(key: String) = root.getJSONArray(key).let { a -> (0 until a.length()).map { a.getJSONArray(it) } }
                 LabRun(file.nameWithoutExtension, root.getBoolean("floor"),
@@ -20,21 +23,21 @@ internal class LabTrace(private val context: Context) {
                         it.getInt(7).let { v -> if (v < 0) null else v == 1 }) },
                     rows("guesses").map { Guess(it.getLong(0), it.getInt(1), it.getString(2),
                         it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
-                        it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8)) },
+                        it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8), it.optBoolean(9), it.optString(10), it.optLong(11)) },
                     root.optJSONObject("votes")?.let { votes ->
                         votes.keys().asSequence().associateWith { votes.getInt(it) }
-                    }.orEmpty())
+                    }.orEmpty(), root.optInt("target", 4))
             }.getOrNull()
         }
 
     fun save(run: LabRun) {
         fun Float.number() = if (isFinite()) toDouble() else 0.0
         fun Boolean?.flag() = if (this == null) -1 else if (this) 1 else 0
-        val root = JSONObject().put("floor", run.floor)
+        val root = JSONObject().put("floor", run.floor).put("target", run.target)
             .put("samples", JSONArray(run.samples.map { JSONArray(listOf(it.elapsed, it.motion.number(),
                 it.tilt.number(), it.sound.number(), it.voice.number(), it.noise.number(), it.near.flag(), it.dark.flag())) }))
             .put("guesses", JSONArray(run.guesses.map { JSONArray(listOf(it.elapsed, it.stage, it.name, it.score.number(),
-                it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket)) }))
+                it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket, it.manual, it.words, it.dwell)) }))
             .put("votes", JSONObject(run.votes))
         val pending = File(store, "${run.id}.tmp")
         pending.writeText(root.toString())
@@ -61,8 +64,30 @@ internal class LabTrace(private val context: Context) {
         return revised
     }
 
+    fun profile(floor: Boolean): Map<String, Long> = files()
+        .mapNotNull(::read).filter { it.floor == floor }
+        .flatMap { run ->
+            run.guesses.mapIndexedNotNull { i, guess ->
+                val previousManual = run.guesses.getOrNull(i - 1)?.manual == true
+                if (guess.dwell <= 0 || guess.manual || previousManual || run.votes[guess.elapsed.toString()] != 1)
+                    null
+                else PrayerTiming.key(guess.stage, i / stages.size, run.target) to guess.dwell
+            }
+        }.groupBy({ it.first }, { it.second }).mapValues { (key, values) ->
+            val base = when (key) {
+                "opening" -> PrayerTiming.window(0, 0, 4, emptyMap()).mean
+                "first-reading" -> PrayerTiming.window(1, 0, 4, emptyMap()).mean
+                "second-reading" -> PrayerTiming.window(1, 1, 4, emptyMap()).mean
+                "middle-seating" -> PrayerTiming.window(0, 2, 4, emptyMap()).mean
+                else -> PrayerTiming.window(key.substringAfter("stage-").toInt(), 3, 4, emptyMap()).mean
+            }
+            val observations = values.sorted()
+            val median = observations[observations.size / 2]
+            (base + (median - base) * (values.size.toDouble() / (values.size + 3))).toLong()
+        }
+
     fun export(run: LabRun): String = File(store, "${run.id}.json").readText()
 }
 
 internal data class LabRun(val id: String, val floor: Boolean, val samples: List<Evidence>,
-    val guesses: List<Guess>, val votes: Map<String, Int> = emptyMap())
+    val guesses: List<Guess>, val votes: Map<String, Int> = emptyMap(), val target: Int = 4)
