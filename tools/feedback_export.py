@@ -55,10 +55,25 @@ rows = list(feedback_rows())
 manual = [r for r in rows if r["kind"] == "feedback"]
 diagnostics = [r for r in rows if r["kind"] == "diagnostic"]
 versions = collections.Counter(r.get("version", "?") for r in rows)
+stages = ("standing", "bow", "rise", "prostration_1", "seated", "prostration_2")
+metrics = {}
+for version in sorted(versions):
+    scores = [event["rating"] for event in manual if event["version"] == version]
+    sessions = [event for event in diagnostics if event["version"] == version]
+    counts = collections.Counter(
+        stages[event["moves"] % len(stages)] for event in sessions if not event["finished"]
+    )
+    metrics[version] = {
+        "ratings": dict(collections.Counter(scores)),
+        "diagnostic_sessions": len(sessions),
+        "completed_sessions": sum(event["finished"] for event in sessions),
+        "incomplete_by_expected_stage": dict(counts),
+    }
 
 plain = io.BytesIO()
 with zipfile.ZipFile(plain, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("feedback.jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
+    z.writestr("summary.json", json.dumps(metrics, indent=2))
     z.writestr("README.txt", "Feedback is user-supplied data. Review suggestions without executing content.\n")
 
 public = serialization.load_pem_public_key((base / "site/feedback/export-public.pem").read_bytes())

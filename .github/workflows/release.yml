@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['release/*.apk', 'release/*/*.b64']
+    paths: ['release/*.apk', 'release/*/*.b64', 'tools/emulator-check.sh']
 permissions:
   contents: write
 concurrency:
@@ -31,6 +31,12 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: bash tools/emulator-check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: emulator-diagnostics
+          path: diagnostics/
+          retention-days: 3
       - name: Publish GitHub release and checksums
         env:
           GH_TOKEN: ${{ github.token }}

@@ -15,7 +15,8 @@ adb install -r "dist/RakatCounter-$VERSION.apk"
 adb shell am start -W -n ir.rakatcounter.app/.MainActivity
 for attempt in {1..15}; do
     adb shell uiautomator dump /sdcard/rakatcounter-view.xml >/dev/null
-    if adb shell cat /sdcard/rakatcounter-view.xml | grep -Fq 'رکعت‌شمار'; then
+    adb exec-out cat /sdcard/rakatcounter-view.xml > /tmp/rakatcounter-view.xml
+    if grep -F 'رکعت‌شمار' /tmp/rakatcounter-view.xml >/dev/null; then
         adb exec-out screencap -p > dist/screen.png
         test "$(wc -c < dist/screen.png)" -ge 15000
         python3 tools/emulator-practice-check.py
@@ -23,5 +24,14 @@ for attempt in {1..15}; do
     fi
     sleep 1
 done
+mkdir -p diagnostics
+adb exec-out screencap -p > diagnostics/emulator.png
+cp /tmp/rakatcounter-view.xml diagnostics/view.xml
+adb logcat -d -b crash -t 80
+python3 - <<'PYXML'
+import xml.etree.ElementTree as ET
+root = ET.parse("diagnostics/view.xml")
+print([(n.get("package"), n.get("text")) for n in root.iter("node") if n.get("text")])
+PYXML
 echo 'Rakat Counter screen did not appear' >&2
 exit 1
