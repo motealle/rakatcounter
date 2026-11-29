@@ -1,0 +1,68 @@
+package ir.rakatcounter.app
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+internal class LabTrace(private val context: Context) {
+    private val store = File(context.filesDir, "traces").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("prayer", Context.MODE_PRIVATE)
+    fun latest(): LabRun? = store.listFiles().orEmpty().filter { it.extension == "json" }
+        .maxByOrNull { it.name }?.let { file ->
+            runCatching {
+                val root = JSONObject(file.readText())
+                fun rows(key: String) = root.getJSONArray(key).let { a -> (0 until a.length()).map { a.getJSONArray(it) } }
+                LabRun(file.nameWithoutExtension, root.getBoolean("floor"),
+                    rows("samples").map { Evidence(it.getLong(0), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(),
+                        it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
+                        it.getInt(6).let { v -> if (v < 0) null else v == 1 },
+                        it.getInt(7).let { v -> if (v < 0) null else v == 1 }) },
+                    rows("guesses").map { Guess(it.getLong(0), it.getInt(1), it.getString(2),
+                        it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
+                        it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8)) },
+                    root.optJSONObject("votes")?.let { votes ->
+                        votes.keys().asSequence().associateWith { votes.getInt(it) }
+                    }.orEmpty())
+            }.getOrNull()
+        }
+
+    fun save(run: LabRun) {
+        fun Float.number() = if (isFinite()) toDouble() else 0.0
+        fun Boolean?.flag() = if (this == null) -1 else if (this) 1 else 0
+        val root = JSONObject().put("floor", run.floor)
+            .put("samples", JSONArray(run.samples.map { JSONArray(listOf(it.elapsed, it.motion.number(),
+                it.tilt.number(), it.sound.number(), it.voice.number(), it.noise.number(), it.near.flag(), it.dark.flag())) }))
+            .put("guesses", JSONArray(run.guesses.map { JSONArray(listOf(it.elapsed, it.stage, it.name, it.score.number(),
+                it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket)) }))
+            .put("votes", JSONObject(run.votes))
+        val pending = File(store, "${run.id}.tmp")
+        pending.writeText(root.toString())
+        check(pending.renameTo(File(store, "${run.id}.json")))
+        store.listFiles().orEmpty().filter { it.extension == "json" }.sortedByDescending { it.name }
+            .drop(8).forEach { it.delete() }
+    }
+
+    fun weights(floor: Boolean): Pair<Float, Float> {
+        val key = if (floor) "floor" else "pocket"
+        return prefs.getFloat("fusion-$key-motion", 1f) to prefs.getFloat("fusion-$key-voice", 1f)
+    }
+
+    fun label(run: LabRun, guess: Guess, vote: Int): LabRun {
+        val at = guess.elapsed.toString()
+        val previous = run.votes[at] ?: 0
+        val revised = run.copy(votes = run.votes + (at to vote))
+        save(revised)
+        val (motion, voice) = weights(run.floor)
+        val delta = (vote - previous) * .027f
+        val key = if (run.floor) "floor" else "pocket"
+        prefs.edit().putFloat("fusion-$key-motion", (motion + delta * guess.movement).coerceIn(.82f, 1.18f))
+            .putFloat("fusion-$key-voice", (voice + delta * guess.voice).coerceIn(.82f, 1.18f)).apply()
+        return revised
+    }
+
+    fun export(run: LabRun): String = File(store, "${run.id}.json").readText()
+}
+
+internal data class LabRun(val id: String, val floor: Boolean, val samples: List<Evidence>,
+    val guesses: List<Guess>, val votes: Map<String, Int> = emptyMap())

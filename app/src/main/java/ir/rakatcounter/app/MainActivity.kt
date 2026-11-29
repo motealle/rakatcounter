@@ -65,7 +65,6 @@ private val corners = RoundedCornerShape(26.dp)
 private val prayers = linkedMapOf("صبح" to 2, "ظهر" to 4, "عصر" to 4,
     "مغرب" to 3, "عشا" to 4, "نافله" to 2)
 private val places = listOf("جیب شلوار", "جیب پیراهن", "جیب عبا")
-private val calibrationOrder = listOf(Pose.Standing, Pose.Bowing, Pose.Seated, Pose.Prostrating)
 
 class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var sensors: SensorManager
@@ -73,7 +72,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var tab by mutableIntStateOf(0)
     private var prayer by mutableStateOf("ظهر")
     private var pocket by mutableStateOf(places.first())
-    private var captureStep by mutableIntStateOf(-1)
     private var movement by mutableStateOf<Motion?>(null)
     private var rotation = 0f
     private var covered by mutableStateOf<Boolean?>(null)
@@ -86,7 +84,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var position by mutableStateOf("آماده")
     private var notice by mutableStateOf("")
     private val log = mutableStateListOf<String>()
-    private val samples = mutableStateMapOf<Pose, Motion>()
     private var expected by mutableStateOf("")
     private var status by mutableStateOf("")
     private var mode by mutableStateOf(SessionMode.Silent)
@@ -121,13 +118,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         preferences.getStringSet("done-${clock.toLocalDate()}", emptySet()).orEmpty()
     )
     private var demoIndex = 0
-    private var captureUntil by mutableLongStateOf(0L)
-    private val captureSamples = mutableListOf<Motion>()
+    private var floor by mutableStateOf(false)
+    private var useVoice by mutableStateOf(true)
+    private var hapticMoves by mutableStateOf(true)
+    private var trace by mutableStateOf<LabRun?>(null)
+    private val traces by lazy { LabTrace(this) }
     @Volatile private var recorder: AudioRecord? = null
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         val action = audioAction
         audioAction = null
-        if (it) action?.invoke() else { sound = "مجوز داده نشد"; notice = "برای این قابلیت، مجوز میکروفن لازم است." }
+        if (it) action?.invoke() else {
+            sound = "مجوز داده نشد"
+            notice = "برای این قابلیت، مجوز میکروفن لازم است."
+            if (tab == 0 && !floor && mode == SessionMode.Silent) action?.invoke()
+        }
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         val continuation = startAfterNotification
@@ -135,13 +139,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         continuation?.invoke()
     }
     private val goal get() = prayers.getValue(prayer)
-    private val calibrated get() = samples.size == calibrationOrder.size
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         sensors = getSystemService(SensorManager::class.java)
-        loadProfile(preferences.getString("selected-pocket", null)?.takeIf { it in places } ?: places.first())
+        pocket = preferences.getString("selected-pocket", null)?.takeIf { it in places } ?: places.first()
+        floor = preferences.getBoolean("lab-floor", false)
+        useVoice = preferences.getBoolean("lab-voice", true)
+        hapticMoves = preferences.getBoolean("haptic-moves", true)
+        trace = traces.latest()
         city = preferences.getInt("city", 0).coerceIn(prayerCities.indices)
         cityChosen = preferences.contains("city")
         offset = preferences.getInt("time-offset", 0).coerceIn(-30, 30)
@@ -155,6 +162,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             LaunchedEffect(Unit) {
                 PrayerSession.view.collect { session ->
                     if (session.prayer.isNotBlank() && !demo) {
+                        session.trace?.let { trace = it }
                         active = session.active
                         prayer = session.prayer
                         completed = session.completed
@@ -199,8 +207,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onPause() {
         sensors.unregisterListener(this)
         movement = null
-        captureUntil = 0
-        captureSamples.clear()
         stopMicrophone()
         setupOutput?.mute()
         setupOutput = null
@@ -226,50 +232,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         old.z * .88f + values[2] * .12f)
                 } else Motion(values[0], values[1], values[2])
                 movement = vector
-                val time = event.timestamp / 1_000_000
-                updateCalibration(vector, time)
             }
-        }
-    }
-
-    private fun updateCalibration(vector: Motion, time: Long) {
-        if (captureUntil == 0L || captureStep !in calibrationOrder.indices) return
-        if (captureUntil == -1L) captureUntil = time + 4200L
-        if (time >= captureUntil - 850 && rotation < .35f) captureSamples.add(vector)
-        if (time < captureUntil) return
-        captureUntil = 0
-        if (captureSamples.size < 4) {
-            notice = "گوشی را ثابت نگه دارید و دوباره نمونه بگیرید."
-            return
-        }
-        val average = Motion(captureSamples.map { it.x }.average().toFloat(),
-            captureSamples.map { it.y }.average().toFloat(), captureSamples.map { it.z }.average().toFloat())
-        if (captureSamples.any { it.angle(average) > 12 } ||
-            samples.values.any { it.angle(average) < 20 }) {
-            notice = "این نمونه با حالت قبلی نزدیک است. جای گوشی را ثابت کنید و دوباره نمونه بگیرید."
-            return
-        }
-        samples[calibrationOrder[captureStep++]] = average
-        notice = if (calibrated) "پروفایل ذخیره شد." else ""
-        if (calibrated) {
-            preferences.edit().remove("shadow-$pocket").putString(pocket, calibrationOrder.joinToString(";") {
-                val v = samples.getValue(it)
-                "${v.x},${v.y},${v.z}"
-            }).apply()
-            captureStep = -1
-        }
-    }
-
-    private fun loadProfile(place: String) {
-        pocket = place
-        preferences.edit().putString("selected-pocket", place).apply()
-        samples.clear()
-        captureStep = -1
-        captureUntil = 0
-        notice = ""
-        preferences.getString(place, null)?.split(";")?.zip(calibrationOrder)?.forEach { (raw, pose) ->
-            val coordinates = raw.split(",").mapNotNull { it.toFloatOrNull() }
-            if (coordinates.size == 3) samples[pose] = Motion(coordinates[0], coordinates[1], coordinates[2])
         }
     }
 
@@ -283,11 +246,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun startSession(practice: Boolean) {
         if (active || PrayerSession.pending != null) return
-        if (!practice && !calibrated) {
-            tab = 1
-            notice = "برای شمارش با حسگر، ابتدا محل قرارگیری گوشی را کالیبره کنید."
-            return
-        }
         if (practice) {
             demo = true
             active = true
@@ -306,7 +264,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
             prayer = recommended
         }
-        val selected = if (prayer == "نافله") SessionMode.Silent else mode
+        val selected = if (prayer == "نافله" || floor) SessionMode.Silent else mode
         if (selected == SessionMode.Bluetooth && !readyForBluetooth()) {
             tab = 3
             notice = "ابتدا آزمون خاموش را با همین جیب کامل کنید و صدای بلندگوی بلوتوث را بیازمایید."
@@ -315,14 +273,19 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val begin = {
             stopMicrophone()
             demo = false
-            PrayerSession.pending = SessionRequest(prayer, goal, pocket, samples.toMap(), selected, device,
-                selected != SessionMode.Silent && clips.ready())
+            if (floor && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                position = "حالت روی زمین به میکروفن نیاز دارد."
+            } else {
+            PrayerSession.pending = SessionRequest(prayer, goal, pocket, floor, selected, device,
+                floor || useVoice || selected != SessionMode.Silent)
+            trace = null
             try {
                 startForegroundService(Intent(this, PrayerSession::class.java))
                 manualPrayer = false
             } catch (_: IllegalStateException) {
                 PrayerSession.pending = null
                 position = "جلسه آغاز نشد. دوباره از صفحهٔ شمارش امتحان کنید."
+            }
             }
         }
         val prepare = {
@@ -334,7 +297,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else begin()
         }
-        if (selected != SessionMode.Silent && clips.ready()) withMicrophone(prepare) else prepare()
+        if ((floor || useVoice || selected != SessionMode.Silent) &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
+            (floor || selected != SessionMode.Silent || !preferences.getBoolean("asked-fusion-mic", false))) {
+            preferences.edit().putBoolean("asked-fusion-mic", true).apply()
+            audioAction = prepare
+            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+        } else prepare()
     }
 
     private fun command(action: String) {
@@ -492,7 +461,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     when (tab) {
                         0 -> Counter()
-                        1 -> Calibration()
+                        1 -> Timeline()
                         2 -> Sensors()
                         else -> Setup()
                     }
@@ -500,8 +469,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).background(Panel, corners).padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    listOf("شمارش", "کالیبراسیون", "حسگرها", "تنظیمات").forEachIndexed { index, title ->
-                        TextButton(modifier = Modifier.weight(1f), enabled = !active || index == 0,
+                    listOf("شمارش", "تایم‌لاین", "حسگرها", "تنظیمات").forEachIndexed { index, title ->
+                        TextButton(modifier = Modifier.weight(1f), enabled = !active || index <= 1,
                             colors = ButtonDefaults.textButtonColors(containerColor = if (tab == index) Line else Color.Transparent),
                             onClick = {
                                 if (tab == 2 && index != 2) stopMicrophone()
@@ -559,6 +528,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(false to "داخل جیب", true to "روی زمین").forEach { (onFloor, title) ->
+                    FilterChip(selected = floor == onFloor, onClick = {
+                        floor = onFloor
+                        preferences.edit().putBoolean("lab-floor", floor).apply()
+                    }, label = { Label(title, Cream, 13) })
+                }
+            }
             Primary("شروع شمارش با حسگر") { startSession(false) }
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { startSession(true) }) {
                 Label("تمرین بدون حسگر", Gold, 14)
@@ -576,6 +553,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             else {
                 Label("در انتظار $expected", Muted, 14)
                 if (status.isNotBlank()) Label(status, Mint, 13)
+                TextButton(onClick = { tab = 1 }) { Label("تایم‌لاین زنده", Gold, 14) }
                 if (mode == SessionMode.Bluetooth) {
                     OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
                 }
@@ -591,40 +569,69 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
-    private fun Calibration() {
+    private fun Timeline() {
+        val run = trace
         PanelCard {
-            Label("جای گوشی", Cream, 21, true)
-            Label("گوشی را در همان جهت و همان جیبی بگذارید که هنگام نماز استفاده می‌کنید.", Muted, 14)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                places.forEach { place ->
-                    FilterChip(selected = pocket == place, onClick = { if (pocket != place) loadProfile(place) },
-                        label = { Label(place, if (pocket == place) Gold else Cream, 11) })
+            Label(if (active) "تایم‌لاین زنده" else "تایم‌لاین آخرین جلسه", Cream, 19, true)
+            if (run == null || run.samples.isEmpty()) {
+                Label("پس از شروع شمارش، داده‌ها و حدس‌ها اینجا نمایش داده می‌شوند.", Muted, 13)
+            } else {
+                val all = run.samples
+                var slice by remember(run.id) { mutableFloatStateOf(1f) }
+                val maxTime = all.last().elapsed
+                val end = if (active) maxTime else maxOf(0L, (maxTime * slice).toLong())
+                val begin = (end - 30_000L).coerceAtLeast(0)
+                val window = all.filter { it.elapsed in begin..end }
+                Label("حرکت سبز · شدت صدا زرد · کف صوت خاکستری · رخداد سفید", Muted, 12)
+                Canvas(Modifier.fillMaxWidth().height(140.dp).background(Ink, RoundedCornerShape(12.dp))) {
+                    fun x(time: Long) = (time - begin) / (end - begin).coerceAtLeast(1).toFloat() * size.width
+                    fun series(color: Color, value: (Evidence) -> Float) {
+                        window.zipWithNext().forEach { (left, right) ->
+                            fun y(sample: Evidence) = size.height * (.94f - .88f * value(sample).coerceIn(0f, 1f))
+                            drawLine(color, Offset(x(left.elapsed), y(left)), Offset(x(right.elapsed), y(right)), 2f)
+                        }
+                    }
+                    series(Mint) { it.motion / 2f }
+                    series(Gold) { it.sound * 9 }
+                    series(Muted) { it.noise * 9 }
+                    for (guess in run.guesses.filter { it.elapsed in begin..end }) {
+                        drawLine(Cream.copy(alpha = .65f), Offset(x(guess.elapsed), 0f),
+                            Offset(x(guess.elapsed), size.height), 2f)
+                    }
                 }
+                Label("${fa((begin/1000).toInt())} تا ${fa((end/1000).toInt())} ثانیه", Muted, 13)
+                if (!active && maxTime > 30_000) Slider(value = slice, onValueChange = { slice = it },
+                    valueRange = 30_000f/maxTime..1f)
+                val last = window.lastOrNull()
+                if (last != null) Label("زاویه ${fa(last.tilt.toInt())}° · صدای تناوبی ${fa((last.voice*100).toInt())}٪ · پوشیدگی ${if (last.near == true || last.dark == true) "بله" else "نامشخص"}", Muted, 12)
+                if (!active) TextButton(onClick = {
+                    val raw = runCatching { traces.export(run) }.getOrNull() ?: return@TextButton
+                    val file = java.io.File(cacheDir, "exports/trace-${run.id}.json")
+                    file.parentFile?.mkdirs()
+                    file.writeText(raw)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity,
+                        "${packageName}.exports", file)
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }, "خروجی تایم‌لاین"))
+                }) { Label("خروجی داده و رخدادها", Gold, 14) }
             }
         }
-        PanelCard {
-            Label("نمونه‌های حرکت", Cream, 17, true)
-            calibrationOrder.forEach { pose ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Label(pose.title, Cream, 15)
-                    Label(if (pose in samples) "ثبت شد" else "در انتظار نمونه", if (pose in samples) Mint else Muted, 13)
+        if (run != null) run.guesses.asReversed().forEach { guess ->
+            PanelCard {
+                Label("${guess.name} · ثانیهٔ ${fa((guess.elapsed/1000).toInt())}", Cream, 16, true)
+                Label("امتیاز ${fa((guess.score*100).toInt())} از ۱۰۰ · حرکت ${fa((guess.movement*100).toInt())} · صدا ${fa((guess.voice*100).toInt())} · زمان ${fa((guess.timing*100).toInt())}", Muted, 12)
+                if (guess.repeat) Label("الگوی سه پالس صوتی", Mint, 12)
+                if (!active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1 to "درست بود", -1 to "خطا بود").forEach { (vote, title) ->
+                        FilterChip(selected = run.votes[guess.elapsed.toString()] == vote,
+                            onClick = { runCatching { traces.label(run, guess, vote) }.onSuccess { trace = it } },
+                            label = { Label(title, Cream, 13) })
+                    }
                 }
             }
-        }
-        if (notice.isNotBlank()) Label(notice, Gold, 14)
-        if (captureStep in calibrationOrder.indices) {
-            Label("پس از لمس دکمه چهار ثانیه فرصت دارید تا در حالت موردنظر ثابت شوید.", Muted, 14)
-            Primary(if (captureUntil != 0L) "در حال نمونه‌گیری" else "ثبت ${calibrationOrder[captureStep].title}",
-                enabled = captureUntil == 0L && movement != null) {
-                captureSamples.clear()
-                captureUntil = -1L
-                notice = ""
-            }
-            OutlinedButton(onClick = { loadProfile(pocket) }) { Label("انصراف", Gold, 14) }
-        } else Primary(if (calibrated) "کالیبراسیون دوباره" else "شروع کالیبراسیون", movement != null) {
-            samples.clear()
-            captureStep = 0
-            notice = ""
         }
     }
 
@@ -717,6 +724,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         PanelCard {
             var showGuide by remember { mutableStateOf(false) }
             Label("نشانه‌های ملودیک", Cream, 18, true)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(checked = useVoice, onCheckedChange = {
+                    useVoice = it
+                    preferences.edit().putBoolean("lab-voice", it).apply()
+                })
+                Label("قرینهٔ صوتی در جیب", Cream, 14)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(checked = hapticMoves, onCheckedChange = {
+                    hapticMoves = it
+                    preferences.edit().putBoolean("haptic-moves", it).apply()
+                })
+                Label("لرزش کوتاه برای حرکت‌های تشخیص‌داده‌شده", Cream, 13)
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Switch(checked = beepEnabled, onCheckedChange = {
                     beepEnabled = it

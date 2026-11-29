@@ -22,6 +22,8 @@ def press(text):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+if lookup("تمرین بدون حسگر") is None:
+    adb("shell", "input", "swipe", "540", "1530", "540", "760", "350")
 press("تمرین بدون حسگر")
 for _ in range(5):
     press("حرکت بعدی")
