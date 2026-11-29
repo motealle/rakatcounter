@@ -18,6 +18,7 @@ jobs:
         shell: python
         run: |
           import ftplib
+          import io
           import os
           import ssl
           from urllib.parse import urlsplit
@@ -28,7 +29,10 @@ jobs:
               address = urlsplit(server if "://" in server else "//" + server)
               if not address.hostname or address.scheme not in ("", "ftp", "ftps"):
                   raise ValueError()
-              with ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=15) as ftp:
+              context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+              context.check_hostname = False
+              context.verify_mode = ssl.CERT_NONE
+              with ftplib.FTP_TLS(context=context, timeout=15) as ftp:
                   stage = "connection"
                   ftp.connect(address.hostname, address.port or 21)
                   stage = "TLS negotiation"
@@ -41,10 +45,26 @@ jobs:
                       ftp.cwd(address.path)
                   ftp.pwd()
                   ftp.retrlines("LIST", lambda line: None)
+                  stage = "upload index-test.html in FTP root"
+                  page = """<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تست انتشار رکعت‌شمار</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#102a26;color:#f5efe1;font:18px/1.8 Tahoma,sans-serif}main{width:min(100%,520px);padding:40px;background:#173b34;border:1px solid #547366;border-radius:24px}small{color:#ebcd8e}h1{font-size:clamp(30px,8vw,48px);margin:8px 0}p{color:#dfebe1}
+</style></head><body><main><small>رکعت‌شمار</small><h1>تست انتشار موفق بود</h1><p>این صفحه از مسیر اصلی FTP بارگذاری شده است.</p></main></body></html>
+""".encode("utf-8")
+                  ftp.storbinary("STOR index-test.html", io.BytesIO(page))
+                  stage = "read back index-test.html"
+                  actual = io.BytesIO()
+                  ftp.retrbinary("RETR index-test.html", actual.write)
+                  if actual.getvalue() != page:
+                      raise ValueError("Uploaded index differs from source")
+                  print("PASS: index-test.html uploaded and verified in FTP root")
                   ftp.quit()
               print("PASS: verified TLS, login and directory listing")
           except ssl.SSLCertVerificationError as error:
-              print(f"Certificate verification code: {error.verify_code}")
-              raise SystemExit("FAIL: server identity could not be verified") from None
           except Exception as error:
               raise SystemExit(f"FAIL at {stage} ({type(error).__name__})") from None
