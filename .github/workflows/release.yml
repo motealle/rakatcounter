@@ -51,7 +51,7 @@ jobs:
             gh release create "v${VERSION_NAME}" dist/* --target "$GITHUB_SHA" --title "RakatCounter ${VERSION_NAME}" --notes "Signed Android APK and emulator screenshot. FTP snapshot t/${VERSION}/."
           fi
       - name: Check feedback handler syntax
-        if: env.VERSION == '03'
+        if: env.VERSION == '03' || env.VERSION == '07'
         run: php -l site/feedback/feedback.php
       - name: Publish immutable FTP snapshot and landing
         env:
@@ -60,7 +60,7 @@ jobs:
           FTP_PASS: ${{ secrets.FTP_PASS }}
         run: python3 tools/publish.py "$VERSION" "$VERSION_NAME" dist
       - name: Fetch and encrypt live feedback for review
-        if: env.VERSION == '03'
+        if: env.VERSION == '03' || env.VERSION == '07'
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USER: ${{ secrets.FTP_USER }}
@@ -69,7 +69,7 @@ jobs:
           python3 -m pip install cryptography==44.0.3
           python3 tools/feedback_export.py
       - uses: actions/upload-artifact@v4
-        if: env.VERSION == '03'
+        if: env.VERSION == '03' || env.VERSION == '07'
         with:
           name: encrypted-feedback
           path: feedback-export/feedback.rcenc

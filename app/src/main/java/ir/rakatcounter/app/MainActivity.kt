@@ -24,6 +24,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import java.util.Locale
 import androidx.compose.foundation.Image
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -127,6 +130,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var revision by mutableIntStateOf(0)
     private var canUndo by mutableStateOf(false)
     private var canRedo by mutableStateOf(false)
+    private var timingReady by mutableStateOf(false)
+    private var timingPart by mutableStateOf<FirstInterval?>(null)
+    private var estimateLeft by mutableStateOf(0L)
+    private var sessionRatingId by mutableStateOf<String?>(null)
+    private var sessionTakbir by mutableStateOf(false)
     private var diagnostic by mutableStateOf("")
     private var speechText by mutableStateOf("")
     private var transcript by mutableStateOf(false)
@@ -168,6 +176,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         offset = preferences.getInt("time-offset", 0).coerceIn(-30, 30)
         refreshClips()
         beepEnabled = preferences.getBoolean("melody-enabled", true)
+        sessionTakbir = preferences.getBoolean("session-takbir", false)
         autoFeedback = preferences.getBoolean("feedback-auto", false)
         autoPrayer = preferences.getBoolean("auto-prayer", false)
         runCatching { FeedbackOutbox.schedule(this) }
@@ -183,6 +192,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         canRedo = session.canRedo
                         speechText = session.speechText
                         diagnostic = session.diagnostic
+                        timingReady = session.threshold
+                        timingPart = session.recitation
+                        estimateLeft = session.estimateLeft
+                        if (!session.active && session.feedbackId != null &&
+                            session.feedbackId != preferences.getString("last-rated-run", null)) {
+                            sessionRatingId = session.feedbackId
+                        }
                         latestManual = session.trace?.guesses?.lastOrNull()?.manual == true
                         active = session.active
                         prayer = session.prayer
@@ -465,14 +481,29 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val flash = remember { Animatable(0f) }
         LaunchedEffect(revision) {
             if (revision > 0 && active && !latestManual) {
-                flash.snapTo(.22f)
-                flash.animateTo(0f, tween(560))
+                flash.snapTo(.44f)
+                flash.animateTo(0f, tween(610))
+            }
+        }
+        sessionRatingId?.let { id ->
+            SessionSatisfaction { score, note ->
+                if (score != null && !runCatching { FeedbackOutbox.manual(this@MainActivity, score, note, "session") }.isSuccess)
+                    false
+                else {
+                    preferences.edit().putString("last-rated-run", id).apply()
+                    sessionRatingId = null
+                    if (score != null) android.widget.Toast.makeText(this@MainActivity,
+                        "بازخورد ثبت شد و در صف ارسال است.", android.widget.Toast.LENGTH_SHORT).show()
+                    true
+                }
             }
         }
         BackHandler(tab != 0 && !active) { if (microphone) stopMicrophone(); tab = 0 }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF172A25), Ink, Ink)))) {
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+            if (active && timingReady) listOf(Color(0xFF6D5310), Color(0xFF2D260D), Ink)
+            else listOf(Color(0xFF172A25), Ink, Ink)))) {
             if (flash.value > 0f) {
-                val color = if (stage in listOf(1, 3, 5)) Gold else Mint
+                val color = Color(0xFFFF901F)
                 Box(Modifier.fillMaxSize().zIndex(1f).background(
                     Brush.verticalGradient(listOf(color.copy(alpha = flash.value), Color.Transparent,
                         color.copy(alpha = flash.value * .45f)))))
@@ -541,6 +572,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
                 Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 15)
+                timingPart?.let { part -> Label("راهنمای زمان · ${part.title}", Gold, 14) }
+                if (completed < goal) {
+                    if (timingReady) Label("آستانه رسیده · منتظر قرینهٔ حسگر", Color(0xFFFFD35C), 14, true)
+                    else if (estimateLeft > 0) Label("تا زمان معمول · ${fa(estimateLeft.toString())} ثانیه", Muted, 13)
+                }
                 if (diagnostic.isNotBlank() && completed < goal) Label(diagnostic, Muted, 12)
                 if (transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -609,6 +645,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
             Primary("شروع شمارش با حسگر") { startSession(false) }
+            TextButton(onClick = { tab = 3 }) { Label("تنظیم زمان‌بندی رکعت اول", Gold, 14) }
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { startSession(true) }) {
                 Label("تمرین بدون حسگر", Gold, 14)
             }
@@ -708,6 +745,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun Setup() {
+        FirstRakatSettings()
         var showCities by remember { mutableStateOf(false) }
         var lastConnected by remember { mutableStateOf(audioManager.bluetoothOutputs()) }
         LaunchedEffect(Unit) {
@@ -825,8 +863,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     beepEnabled = it
                     preferences.edit().putBoolean("melody-enabled", it).apply()
                 })
-                Label("بیپ همراه شمارش", Cream, 14)
+                Label("اعلان صوتی همراه شمارش", Cream, 14)
             }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(checked = sessionTakbir, onCheckedChange = {
+                    sessionTakbir = it
+                    preferences.edit().putBoolean("session-takbir", it).apply()
+                })
+                Label("الله‌اکبر ضبط‌شده هنگام تغییر وضعیت", Cream, 13)
+            }
+            if (sessionTakbir) Label("در بخش ضبط صدا، یک الله‌اکبر با لحن دلخواه ضبط کنید. در نبود فایل، ملودی پخش می‌شود.", Muted, 13)
             Label("فقط از بلندگوی گوشی و در حالت شمارش. نافله و آزمون خاموش صدا ندارند.", Muted, 13)
             TextButton(onClick = { showGuide = !showGuide }) {
                 Label(if (showGuide) "بستن راهنما" else "شنیدن نمونهٔ هر نشانه", Gold, 14)
@@ -840,6 +886,85 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         FeedbackPanel()
         if (notice.isNotBlank()) Label(notice, Gold, 14)
+    }
+
+    @Composable
+    private fun FirstRakatSettings() {
+        fun seconds(ms: Long) = String.format(Locale.ROOT, "%.2f", ms / 1000.0)
+        val fields = remember { mutableStateMapOf<FirstInterval, String>().apply {
+            for (part in FirstInterval.entries) put(part, seconds(part.load(preferences)))
+        } }
+        var expanded by remember { mutableStateOf(false) }
+        var saved by remember { mutableStateOf(false) }
+        PanelCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Label("زمان‌بندی رکعت اول", Cream, 18, true)
+                TextButton(onClick = { expanded = !expanded }) { Label(if (expanded) "بستن" else "ویرایش", Gold, 14) }
+            }
+            if (expanded) {
+                for (part in FirstInterval.entries) {
+                    val current = fields.getValue(part)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Label(part.title, Cream, 14, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = current, onValueChange = { raw ->
+                            if (raw.length <= 8) { fields[part] = raw; saved = false }
+                        }, singleLine = true, modifier = Modifier.width(102.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Label("ثانیه", Muted, 11) }, isError = parseTiming(current) == null)
+                    }
+                }
+                Label("۴۲٫۲۹ ثانیهٔ آخر از اختلاف آخرین ثبت تا توقف کرنومتر آمده و قابل اصلاح است.", Muted, 12)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = {
+                        for (part in FirstInterval.entries) fields[part] = seconds(part.defaultMs)
+                        saved = false
+                    }) { Label("اعداد مرجع", Gold, 13) }
+                    Button(enabled = FirstInterval.entries.all { parseTiming(fields.getValue(it)) != null }, onClick = {
+                        val edit = preferences.edit()
+                        for (part in FirstInterval.entries) edit.putLong(part.key, requireNotNull(parseTiming(fields.getValue(part))))
+                        edit.apply()
+                        saved = true
+                    }) { Label("ذخیره", Ink, 14, true) }
+                }
+                if (saved) Label("برای جلسهٔ بعد ذخیره شد.", Mint, 13)
+            }
+        }
+    }
+
+    private fun parseTiming(text: String): Long? {
+        val normalized = text.trim().map { ch -> when (ch) {
+            in '۰'..'۹' -> '0' + (ch - '۰')
+            in '٠'..'٩' -> '0' + (ch - '٠')
+            '٫', ',' -> '.'
+            else -> ch
+        } }.joinToString("")
+        return normalized.toDoubleOrNull()?.takeIf { it in .5..180.0 }?.let { kotlin.math.round(it * 1000).toLong() }
+    }
+
+    @Composable
+    private fun SessionSatisfaction(submit: (Int?, String) -> Boolean) {
+        var score by remember { mutableIntStateOf(0) }
+        var note by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { submit(null, "") }, title = { Label("این جلسه چطور بود؟", Cream, 20, true) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Label("رضایت از تشخیص · نسخهٔ ${fa(getString(R.string.snapshot_number))}", Muted, 13)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (value in 1..5) FilterChip(selected = score == value, onClick = { score = value },
+                            modifier = Modifier.weight(1f), label = { Label(fa(value), Gold, 12) })
+                    }
+                    OutlinedTextField(value = note, onValueChange = { if (it.length <= 1400) note = it },
+                        label = { Label("چه چیزی خوب کار نکرد؟", Muted, 13) }, minLines = 2)
+                    if (error) Label("بازخورد ثبت نشد. دوباره امتحان کنید.", Gold, 13)
+                }
+            },
+            confirmButton = { TextButton(enabled = score in 1..5, onClick = { error = !submit(score, note.trim()) }) {
+                Label("ارسال بازخورد", Gold, 14, true)
+            } },
+            dismissButton = { TextButton(onClick = { submit(null, "") }) { Label("فعلاً نه", Muted, 14) } })
     }
 
     @Composable

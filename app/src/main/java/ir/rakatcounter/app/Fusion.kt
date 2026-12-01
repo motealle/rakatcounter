@@ -16,7 +16,8 @@ internal val stages = listOf("قیام", "رکوع", "برخاستن از رکو
 
 internal class Fusion(private val floor: Boolean, private val target: Int,
     private val motionWeight: Float = 1f, private val voiceWeight: Float = 1f,
-    private val timingProfile: Map<String, Long> = emptyMap()) {
+    private val timingProfile: Map<String, Long> = emptyMap(),
+    private val first: Map<FirstInterval, Long> = emptyMap()) {
     private val references = mutableMapOf<Int, Motion>()
     private var settled: Motion? = null
     private var quietAt = -1L
@@ -94,6 +95,22 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     var completed = 0
         private set
     val finished get() = completed >= target
+    private fun window() = PrayerTiming.measured(phase, completed, first)
+        ?: PrayerTiming.window(phase, completed, target, timingProfile)
+    fun gateAt(): Long = endedAt + window().min
+    fun nearThreshold(at: Long): Boolean =
+        !finished && (phase != 0 || completed > 0) && at >= gateAt()
+    fun measuredPartAt(at: Long): FirstInterval? = when {
+        first.isEmpty() || finished -> null
+        phase == 1 && completed == 0 ->
+            if (at - endedAt < first.getValue(FirstInterval.Hamd)) FirstInterval.Hamd else FirstInterval.Tawhid
+        phase == 0 && completed == 1 ->
+            if (at - endedAt < first.getValue(FirstInterval.SecondProstration)) FirstInterval.SecondProstration
+            else FirstInterval.Stand
+        else -> null
+    }
+    fun estimateLeft(at: Long) = (endedAt + window().mean - at).coerceAtLeast(0L)
+
     val expected get() = if (finished) "" else stages[phase]
 
     fun voice(at: Long, strength: Float, timbre: Float = 0f) {
@@ -147,7 +164,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             }
         val dwell = now - endedAt
         val opening = phase == 0 && completed == 0
-        val window = PrayerTiming.window(phase, completed, target, timingProfile)
+        val window = window()
         val timing = window.weight(dwell)
         val heard = word?.takeIf { now - wordAt in 0..1550 }
         val lexical = heard?.stages?.contains(phase) == true
@@ -172,16 +189,20 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             return null
         }
         // Early standing speech can be recitation or qunut. Hold for stronger evidence.
-        val earlyReading = phase == 1 && dwell < window.mean * .52
+        val earlyReading = phase == 1 && dwell < window.mean *
+            (if (floor && completed == 0 && first.isNotEmpty()) .87 else .52)
         val strongMotion = movement >= .56f
-        val strongVoice = voice >= .77f && (lexical || !earlyReading)
+        val firstStandWithoutMotion = floor && phase == 0 && completed == 1 &&
+            dwell < window.mean * .72 && heard != PrayerWord.Rising
+        val strongVoice = voice >= .77f && !firstStandWithoutMotion && (lexical || !earlyReading)
         val required = if (floor) .72f else .48f
         val supported = if (floor) strongVoice else opening && stable && vector != null ||
             strongMotion || (nearby && movement >= .34f) || (movement >= .29f && voice >= .65f)
         val uncertainty = !floor && earlyReading && !lexical && voice < .65f &&
             (reference == null || !nearby)
         if (!supported || uncertainty || score < required) {
-            diagnostic = if (uncertainty || (floor && earlyReading)) "قیام ادامه دارد؛ قرینهٔ رکوع کافی نیست"
+            diagnostic = if (firstStandWithoutMotion) "در انتظار قرینهٔ برخاستن"
+                else if (uncertainty || (floor && earlyReading)) "قیام ادامه دارد؛ قرینهٔ رکوع کافی نیست"
                 else "شواهد برای تغییر کافی نیست"
             candidateAfter = null
             return null

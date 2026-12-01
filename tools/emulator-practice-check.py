@@ -32,7 +32,7 @@ if lookup("۱") is None:
 press("پایان جلسه")
 print("Manual practice passed: one completed rakat after the second prostration")
 
-if __import__("os").environ.get("VERSION") in ("05", "06"):
+if __import__("os").environ.get("VERSION") in ("05", "06", "07"):
     app = "ir.rakatcounter.app"
     adb("shell", "pm", "grant", app, "android.permission.RECORD_AUDIO")
     adb("shell", "pm", "grant", app, "android.permission.POST_NOTIFICATIONS")
@@ -50,3 +50,15 @@ if __import__("os").environ.get("VERSION") in ("05", "06"):
     press("شمارش")
     press("پایان جلسه")
     print("Live session correction and timeline passed")
+
+    if __import__("os").environ.get("VERSION") == "07":
+        if lookup("این جلسه چطور بود؟") is None:
+            raise RuntimeError("End of session did not show satisfaction prompt")
+        press("فعلاً نه")
+        if lookup("تنظیم زمان‌بندی رکعت اول") is None:
+            adb("shell", "input", "swipe", "540", "1550", "540", "760", "380")
+        press("تنظیم زمان‌بندی رکعت اول")
+        press("ویرایش")
+        if lookup("سورهٔ حمد") is None or lookup("سورهٔ توحید") is None:
+            raise RuntimeError("First-rakat timing editor did not open")
+        print("End-session satisfaction prompt and first-rakat editor passed")

@@ -25,6 +25,21 @@ internal object PrayerTiming {
         else -> "stage-$stage"
     }
 
+    fun measured(stage: Int, rakat: Int, first: Map<FirstInterval, Long>): TimingWindow? {
+        val duration = when {
+            rakat == 0 && stage == 1 -> (first[FirstInterval.Hamd] ?: return null) +
+                (first[FirstInterval.Tawhid] ?: return null)
+            rakat == 0 && stage in 2..5 -> first[FirstInterval.entries[stage]]
+            rakat == 1 && stage == 0 -> (first[FirstInterval.SecondProstration] ?: return null) +
+                (first[FirstInterval.Stand] ?: return null)
+            else -> null
+        } ?: return null
+        // The last measured interval includes the second prostration and possibly a stopped-clock delay.
+        // Standing geometry can corroborate an earlier rise; timing never emits a posture.
+        val min = if (stage == 0) maxOf(1700L, (first[FirstInterval.SecondProstration] ?: 8420L) * 65 / 100) else duration * 72 / 100
+        return TimingWindow(duration, min.coerceAtLeast(450), duration + maxOf(1500L, duration / 2))
+    }
+
     fun window(stage: Int, rakat: Int, target: Int, learned: Map<String, Long>): TimingWindow {
         val key = key(stage, rakat, target)
         val prior = when (key) {

@@ -41,12 +41,14 @@ internal class MelodyPlayer(context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private var player: RoutedCueOutput? = null
 
-    fun play(melody: Melody) {
+    fun play(melody: Melody) = play(melody.pcm)
+
+    fun play(pcm: ShortArray) {
         stop()
         val speaker = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return
         player = RoutedCueOutput(audio, speaker.id, bluetooth = false).also {
-            it.play(melody.pcm) { }
+            it.play(pcm) { }
         }
     }
 

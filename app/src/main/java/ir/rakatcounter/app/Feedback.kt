@@ -36,9 +36,9 @@ internal object FeedbackOutbox {
             .put("android", Build.VERSION.SDK_INT).put("model", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)))
     }
 
-    fun manual(context: Context, rating: Int, text: String) {
+    fun manual(context: Context, rating: Int, text: String, source: String = "settings") {
         require(rating in 1..5 && text.length <= 1400)
-        append(context, event(context, "feedback").put("rating", rating).put("text", text))
+        append(context, event(context, "feedback").put("rating", rating).put("text", text).put("source", source))
     }
 
     private fun append(context: Context, event: JSONObject) {

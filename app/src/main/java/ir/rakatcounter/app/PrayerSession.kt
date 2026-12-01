@@ -43,7 +43,9 @@ internal data class SessionView(
     val mode: SessionMode = SessionMode.Silent, val microphone: Boolean = false,
     val history: List<String> = emptyList(), val trace: LabRun? = null,
     val stage: Int = -1, val revision: Int = 0, val canUndo: Boolean = false,
-    val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = ""
+    val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
+    val threshold: Boolean = false, val recitation: FirstInterval? = null, val estimateLeft: Long = 0L,
+    val feedbackId: String? = null
 )
 
 class PrayerSession : Service(), SensorEventListener {
@@ -79,6 +81,7 @@ class PrayerSession : Service(), SensorEventListener {
     private val finishGrace = Runnable { if (engine?.finished == true) finish(true, "جلسه کامل شد") }
     private var shadowCues = 0
     private var melody: MelodyPlayer? = null
+    private var recordedTakbir: ShortArray? = null
     private var acceptedMoves = 0
     private var voiceHits = 0
     private var startedAt = 0L
@@ -107,6 +110,13 @@ class PrayerSession : Service(), SensorEventListener {
             val tilt = vector?.angle(Motion(0f, 0f, 9.81f)) ?: 0f
             val motion = maxOf(angularSpeed, if (now - latestAccelAt < 280) accelMotion else 0f)
             val sample = Evidence(elapsed, motion, tilt, a.level, a.voice, a.noise, proximity, lowLight)
+            val old = state.value
+            val threshold = tracker.nearThreshold(elapsed)
+            val reading = tracker.measuredPartAt(elapsed)
+            val left = (tracker.estimateLeft(elapsed) + 999) / 1000
+            if (threshold != old.threshold || reading != old.recitation || left != old.estimateLeft) {
+                state.value = old.copy(threshold = threshold, recitation = reading, estimateLeft = left)
+            }
             if (elapsed - lastFrame >= 180) {
                 lastFrame = elapsed
                 frames.add(sample)
@@ -168,6 +178,8 @@ class PrayerSession : Service(), SensorEventListener {
         if (session.mode == SessionMode.Silent && session.prayer != "نافله" &&
             getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("melody-enabled", true)) {
             melody = MelodyPlayer(this)
+            if (getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("session-takbir", false))
+                recordedTakbir = CueClips(this).input(Cue.Takbir)
         }
         state.value = SessionView(active = true, prayer = session.prayer, position = "جلسه آماده است",
             expected = stages[0], mode = session.mode, microphone = useMic,
@@ -203,7 +215,8 @@ class PrayerSession : Service(), SensorEventListener {
                 }
             }
             val (movement, voice) = LabTrace(this).weights(session.floor)
-            engine = Fusion(session.floor, session.target, movement, voice, LabTrace(this).profile(session.floor))
+            val firstTimings = FirstInterval.entries.associateWith { it.load(getSharedPreferences("prayer", MODE_PRIVATE)) }
+            engine = Fusion(session.floor, session.target, movement, voice, LabTrace(this).profile(session.floor), firstTimings)
             lastMotion = SystemClock.elapsedRealtime()
             val storage = CueClips(this)
             if (session.mode == SessionMode.Bluetooth && useMic && gyroAvailable && session.device != null) {
@@ -288,7 +301,7 @@ class PrayerSession : Service(), SensorEventListener {
             acceptedMoves = guesses.size
             val previous = guesses.lastOrNull()
             state.value = state.value.copy(completed = tracker.completed, position = previous?.name ?: "جلسه آماده است",
-                expected = tracker.expected, trace = trace(session.floor, true), stage = previous?.stage ?: -1,
+                expected = tracker.expected, trace = trace(session.floor, true), stage = previous?.stage ?: -1, threshold = false,
                 revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
             log("اصلاح دستی · بازگشت")
             notifyStatus()
@@ -300,7 +313,7 @@ class PrayerSession : Service(), SensorEventListener {
         val phase = guess.stage
         guesses.add(guess)
         state.value = state.value.copy(completed = tracker.completed, position = guess.name,
-            expected = tracker.expected, trace = trace(session.floor, true), stage = phase,
+            expected = tracker.expected, trace = trace(session.floor, true), stage = phase, threshold = false,
             revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
         log(if (guess.manual) "دستی · ${guess.name}" else guess.name)
         acceptedMoves++
@@ -321,10 +334,14 @@ class PrayerSession : Service(), SensorEventListener {
             4 -> Melody.Sit
             else -> if (tracker.finished) Melody.Done else Melody.Count
         }
-        tone?.takeUnless { guess.manual }?.let {
-            if (melody != null) {
+        if (!guess.manual) melody?.let { player ->
+            val recording = recordedTakbir
+            if (recording != null) {
+                mutedUntil = now + recording.size * 1000L / rate + 650
+                player.play(recording)
+            } else if (tone != null) {
                 mutedUntil = now + 680
-                melody?.play(it)
+                player.play(tone)
             }
         }
         val cue = when (phase) {
@@ -429,7 +446,8 @@ class PrayerSession : Service(), SensorEventListener {
                 state.value.history.asReversed()).joinToString("\n")).apply()
         }
         shutdown(stopMelody = !completed)
-        state.value = state.value.copy(active = false, position = message, expected = "", microphone = false)
+        state.value = state.value.copy(active = false, position = message, expected = "", microphone = false,
+            threshold = false, recitation = null, feedbackId = traceId.takeIf { session != null && guesses.isNotEmpty() })
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -437,6 +455,7 @@ class PrayerSession : Service(), SensorEventListener {
     private fun shutdown(stopMelody: Boolean = true) {
         if (stopMelody) melody?.stop()
         melody = null
+        recordedTakbir = null
         request = null
         engine = null
         sensors.unregisterListener(this)

@@ -37,6 +37,8 @@ if ($kind === 'feedback') {
     }
     $event['rating'] = $rating;
     $event['text'] = trim($text);
+    $source = $input['source'] ?? 'settings';
+    $event['source'] = $source === 'session' ? 'session' : 'settings';
 } elseif ($kind === 'diagnostic') {
     $ranges = ['target' => [2, 4], 'completed' => [0, 4], 'moves' => [0, 24],
         'voice_matches' => [0, 3000], 'seconds' => [0, 3000], 'android' => [26, 199]];
