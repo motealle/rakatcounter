@@ -39,6 +39,14 @@ internal data class SessionRequest(
     val autoPlacement: Boolean = false, val city: PrayerCity? = null, val silenceCalls: Boolean = false
 )
 
+internal data class SessionLogLine(val elapsed: Long, val text: String, val kind: String) {
+    fun formatted(): String {
+        val total = elapsed / 1000
+        return String.format(java.util.Locale.ROOT, "%02d:%02d.%01d  %s",
+            total / 60, total % 60, elapsed / 100 % 10, text)
+    }
+}
+
 internal data class SessionView(
     val active: Boolean = false, val prayer: String = "", val completed: Int = 0,
     val position: String = "", val expected: String = "", val output: String = "",
@@ -47,7 +55,7 @@ internal data class SessionView(
     val stage: Int = -1, val revision: Int = 0, val canUndo: Boolean = false,
     val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
     val threshold: Boolean = false, val recitation: FirstInterval? = null, val estimateLeft: Long = 0L,
-    val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false
+    val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
 )
 
 class PrayerSession : Service(), SensorEventListener {
@@ -100,6 +108,8 @@ class PrayerSession : Service(), SensorEventListener {
     private var clips = emptyMap<Cue, ShortArray>()
     private var microphone: AcousticEvidence? = null
     private var lastFrame = 0L
+    private var lastDiagnostic = ""
+    private var lastDiagnosticAt = 0L
     private var a = Acoustic(0f, 0f, 0f, 0f)
     private var accelMotion = 0f
     private var latestAccelAt = 0L
@@ -156,7 +166,16 @@ class PrayerSession : Service(), SensorEventListener {
                 frames.add(sample)
                 if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(floor, true), diagnostic = tracker.diagnostic)
             }
-            tracker.update(sample, vector)?.let { accepted(it, tracker, now) }
+            val guess = tracker.update(sample, vector) ?: tracker.seatedTimeout(elapsed)
+            if (guess != null) {
+                lastDiagnostic = ""
+                accepted(guess, tracker, now)
+            } else if (tracker.diagnostic.isNotBlank() && tracker.diagnostic != lastDiagnostic &&
+                elapsed - lastDiagnosticAt >= 2200) {
+                lastDiagnostic = tracker.diagnostic
+                lastDiagnosticAt = elapsed
+                log("${tracker.expected} · ${tracker.diagnostic}", "wait")
+            }
             if (request != null) handler.postDelayed(this, 65)
         }
     }
@@ -225,6 +244,7 @@ class PrayerSession : Service(), SensorEventListener {
             expected = stages[0], mode = session.mode, microphone = useMic,
             output = if (session.mode == SessionMode.Bluetooth) "بلوتوث مسلح" else session.mode.label,
             placementHint = if (session.autoPlacement) "در حال تشخیص قرارگیری" else "")
+        log("شروع جلسه · ${session.prayer} · ${session.target} رکعت", "start")
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
@@ -316,6 +336,7 @@ class PrayerSession : Service(), SensorEventListener {
         val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
         val timings = FirstInterval.entries.associateWith { it.load(prefs) }
         engine = Fusion(floor, session.target, movement, voice, store.profile(floor), timings)
+        log(if (floor) "حالت تشخیص · سطح ثابت" else "حالت تشخیص · همراه بدن", "start")
         if (floor && !state.value.microphone) log("روی سطح ثابت · برای تشخیص صوتی، میکروفن را مجاز کنید.")
     }
 
@@ -375,7 +396,7 @@ class PrayerSession : Service(), SensorEventListener {
             state.value = state.value.copy(completed = tracker.completed, position = previous?.name ?: "جلسه آماده است",
                 expected = tracker.expected, trace = trace(floor, true), stage = previous?.stage ?: -1, threshold = false,
                 revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
-            log("اصلاح دستی · بازگشت")
+            log("اصلاح دستی · بازگشت", "manual")
             notifyStatus()
         }
     }
@@ -387,9 +408,19 @@ class PrayerSession : Service(), SensorEventListener {
         state.value = state.value.copy(completed = tracker.completed, position = guess.name,
             expected = tracker.expected, trace = trace(floor, true), stage = phase, threshold = false,
             revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
-        log(if (guess.manual) "دستی · ${guess.name}" else guess.name)
+        val evidence = when {
+            guess.timed -> "برآورد زمانی"
+            guess.manual -> "دستی"
+            guess.words.isNotBlank() -> guess.words
+            else -> "حسگر"
+        }
+        log("${guess.name} · $evidence", when {
+            guess.timed -> "timed"
+            guess.manual -> "manual"
+            else -> "detected"
+        })
         acceptedMoves++
-        if (!guess.manual && haptic && session.mode == SessionMode.Silent && session.prayer != "نافله") {
+        if (!guess.manual && !guess.timed && haptic && session.mode == SessionMode.Silent && session.prayer != "نافله") {
             runCatching {
                 val vibrator = if (Build.VERSION.SDK_INT >= 31)
                     getSystemService(VibratorManager::class.java).defaultVibrator
@@ -406,7 +437,7 @@ class PrayerSession : Service(), SensorEventListener {
             4 -> Melody.Sit
             else -> if (tracker.finished) Melody.Done else Melody.Count
         }
-        if (!guess.manual) melody?.let { player ->
+        if (!guess.manual && !guess.timed) melody?.let { player ->
             val recording = recordedTakbir
             if (recording != null) {
                 mutedUntil = now + recording.size * 1000L / rate + 650
@@ -422,7 +453,7 @@ class PrayerSession : Service(), SensorEventListener {
             2 -> Cue.Rise
             else -> Cue.Takbir
         }
-        if (!guess.manual && cue != null && session.prayer != "نافله") consider(cue, session.mode, now, guess)
+        if (!guess.manual && !guess.timed && cue != null && session.prayer != "نافله") consider(cue, session.mode, now, guess)
         if (tracker.finished) {
             state.value = state.value.copy(expected = "پایان نماز")
             handler.removeCallbacks(finishGrace)
@@ -480,8 +511,11 @@ class PrayerSession : Service(), SensorEventListener {
         getSystemService(NotificationManager::class.java).notify(notificationId, notification())
     }
 
-    private fun log(event: String) {
-        state.value = state.value.copy(history = (listOf(event) + state.value.history).take(80))
+    private fun log(event: String, kind: String = "info") {
+        val now = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0)
+        val old = state.value
+        state.value = old.copy(history = (listOf(event) + old.history).take(80),
+            lines = (old.lines + SessionLogLine(now, event, kind)).takeLast(480))
     }
 
     private fun mute(message: String) {
@@ -497,6 +531,7 @@ class PrayerSession : Service(), SensorEventListener {
     private fun finish(completed: Boolean, message: String) {
         val session = request
         if (session != null) {
+            log(message, "start")
             val result = trace(floor, false)
             runCatching { LabTrace(this).save(result) }
             state.value = state.value.copy(trace = result)
@@ -505,7 +540,7 @@ class PrayerSession : Service(), SensorEventListener {
                 FeedbackOutbox.auto(this, completed, session.target, state.value.completed, acceptedMoves,
                     voiceHits, (SystemClock.elapsedRealtime() - startedAt) / 1000)
             }
-            val edit = prefs.edit()
+            val edit = prefs.edit().putString("last-session-log", state.value.lines.joinToString("\n") { it.formatted() })
             if (completed && session.prayer != "نافله") {
                 val key = "done-${ZonedDateTime.now(iranZone).toLocalDate()}"
                 val done = prefs.getStringSet(key, emptySet()).orEmpty()

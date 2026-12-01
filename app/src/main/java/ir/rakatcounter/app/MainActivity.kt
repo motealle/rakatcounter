@@ -142,6 +142,24 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var speechText by mutableStateOf("")
     private var transcript by mutableStateOf(false)
     private var latestManual by mutableStateOf(false)
+    private var latestTimed by mutableStateOf(false)
+    private var liveLines by mutableStateOf<List<SessionLogLine>>(emptyList())
+    private var logToSave: String? = null
+    private val saveLogDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val snapshot = logToSave
+        logToSave = null
+        if (uri != null && snapshot != null) {
+            val result = runCatching {
+                val stream = requireNotNull(contentResolver.openOutputStream(uri))
+                stream.use { it.write(snapshot.toByteArray(Charsets.UTF_8)) }
+            }
+            toast(if (result.isSuccess) "لاگ ذخیره شد." else "ذخیرهٔ لاگ ممکن نشد.")
+        }
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
     private var autoPlacement by mutableStateOf(true)
     private var placementHint by mutableStateOf("")
     private var quietCalls by mutableStateOf(false)
@@ -212,6 +230,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             sessionRatingId = session.feedbackId
                         }
                         latestManual = session.trace?.guesses?.lastOrNull()?.manual == true
+                        latestTimed = session.trace?.guesses?.lastOrNull()?.timed == true
+                        liveLines = session.lines
                         placementHint = session.placementHint
                         callsQuiet = session.callsQuiet
                         active = session.active
@@ -508,7 +528,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun Screen() {
         val flash = remember { Animatable(0f) }
         LaunchedEffect(revision) {
-            if (revision > 0 && active && !latestManual) {
+            if (revision > 0 && active && !latestManual && !latestTimed) {
                 flash.snapTo(.44f)
                 flash.animateTo(0f, tween(610))
             }
@@ -602,6 +622,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
                 Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 15)
+                if (latestTimed) Label("برآورد زمانی · بدون تأیید حسگر", Gold, 13, true)
                 if (placementHint.isNotBlank()) Label(placementHint, Mint, 13)
                 if (callsQuiet) Label("زنگ و لرزش تماس بی‌صداست", Mint, 13)
                 else if (quietCalls) Label("سکوت تماس اعمال نشده است.", Gold, 13)
@@ -629,6 +650,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (mode == SessionMode.Bluetooth) {
                 OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
             }
+            SessionLogPanel()
             return
         }
         PanelCard {
@@ -690,6 +712,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Label("پیشنهاد اوقات شرعی · $advised", Gold, 13)
                 }
             }
+            if (preferences.contains("last-session-log")) SessionLogPanel()
             if (preferences.contains("last-report")) {
                 TextButton(onClick = ::shareReport) { Label("اشتراک گزارش آخرین جلسه", Gold, 13) }
             }
@@ -710,6 +733,48 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (log.isNotEmpty()) PanelCard {
             Label("آخرین حرکت‌ها", Cream, 16, true)
             log.take(6).forEach { Label(it, Muted, 14) }
+        }
+    }
+
+    @Composable
+    private fun SessionLogPanel() {
+        val lines = liveLines
+        val plain = if (lines.isNotEmpty()) lines.joinToString("\n") { it.formatted() }
+            else preferences.getString("last-session-log", "").orEmpty()
+        if (plain.isBlank()) return
+        val scroll = rememberScrollState()
+        LaunchedEffect(lines.lastOrNull()?.elapsed) { if (active) scroll.scrollTo(scroll.maxValue) }
+        PanelCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Label(if (active) "لاگ زنده" else "لاگ آخرین جلسه", Cream, 14, true,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("لاگ رکعت‌شمار", plain))
+                    toast("لاگ کپی شد.")
+                }) { Label("کپی", Gold, 13) }
+                TextButton(onClick = {
+                    logToSave = plain
+                    saveLogDocument.launch("RakatCounter-session.txt")
+                }) { Label("ذخیره", Gold, 13) }
+            }
+            Column(Modifier.fillMaxWidth().heightIn(max = 155.dp).verticalScroll(scroll)
+                .background(Ink, RoundedCornerShape(10.dp)).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (lines.isEmpty()) plain.lineSequence().forEach { line -> Label(fa(line), Muted, 11) }
+                else for (line in lines) {
+                    val color = when (line.kind) {
+                        "detected" -> Mint
+                        "timed" -> Color(0xFFFFAA54)
+                        "manual" -> Color(0xFF9CC9EE)
+                        "wait" -> Muted
+                        "start" -> Gold
+                        else -> Cream
+                    }
+                    Label(fa(line.formatted()), color, 11)
+                }
+            }
         }
     }
 
@@ -766,6 +831,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 Label("امتیاز ${fa((guess.score*100).toInt())} از ۱۰۰ · حرکت ${fa((guess.movement*100).toInt())} · صدا ${fa((guess.voice*100).toInt())} · زمان ${fa((guess.timing*100).toInt())}", Muted, 12)
                 if (guess.repeat) Label("الگوی سه پالس هم‌شکل صوتی", Mint, 12)
                 if (guess.manual) Label("اصلاح دستی", Gold, 12)
+                if (guess.timed) Label("برآورد زمانی · بدون تأیید حسگر", Color(0xFFFFAA54), 12)
                 if (guess.words.isNotBlank()) Label("قرینهٔ واژگانی · ${guess.words}", Mint, 12)
                 if (guess.dwell > 0) Label("مکث ${fa((guess.dwell / 1000.0).toString().take(5))} ثانیه", Muted, 12)
                 if (!active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

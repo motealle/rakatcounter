@@ -44,6 +44,10 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
     press("انجام دوباره")
     if lookup("قیام") is None and lookup("رکوع") is None:
         raise RuntimeError("Session control did not restore a posture")
+    if __import__("os").environ.get("VERSION") == "08":
+        if lookup("لاگ زنده") is None:
+            raise RuntimeError("The live text log did not appear")
+        press("کپی")
     press("تایم‌لاین زنده")
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")

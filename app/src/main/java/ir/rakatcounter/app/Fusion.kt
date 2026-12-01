@@ -9,7 +9,7 @@ internal data class Evidence(
 internal data class Guess(
     val elapsed: Long, val stage: Int, val name: String, val score: Float, val movement: Float,
     val voice: Float, val timing: Float, val repeat: Boolean, val pocket: Boolean,
-    val manual: Boolean = false, val words: String = "", val dwell: Long = 0L
+    val manual: Boolean = false, val words: String = "", val dwell: Long = 0L, val timed: Boolean = false
 )
 
 internal val stages = listOf("قیام", "رکوع", "برخاستن از رکوع", "سجدهٔ اول", "نشستن", "سجدهٔ دوم")
@@ -51,7 +51,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     fun manual(at: Long): Guess? {
         if (finished) return null
         val redo = future.removeFirstOrNull()
-        val item = redo?.let { Step(it.guess.copy(elapsed = at, manual = true, dwell = at - endedAt), null) } ?:
+        val item = redo?.let { Step(it.guess.copy(elapsed = at, manual = true, dwell = at - endedAt, timed = false), null) } ?:
             Step(Guess(at, phase, stages[phase], 0f, 0f, 0f, 0f, false, false,
                 manual = true, dwell = at - endedAt), null)
         commit(item)
@@ -126,6 +126,19 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         peaked = strength
         peaks.addLast(at to timbre)
         while (peaks.isNotEmpty() && at - peaks.first().first > 4400) peaks.removeFirst()
+    }
+
+    fun seatedTimeout(at: Long): Guess? {
+        if (phase != 5 || finished || at < heldUntil || future.isNotEmpty()) return null
+        val window = window()
+        val limit = maxOf(window.min + 2000, window.mean + maxOf(3000, window.mean * 3 / 4))
+        val dwell = at - endedAt
+        if (dwell < limit) return null
+        val guess = Guess(at, phase, stages[phase], 0f, 0f, 0f, window.weight(dwell),
+            false, false, dwell = dwell, timed = true)
+        diagnostic = ""
+        commit(Step(guess, null))
+        return guess
     }
 
     fun update(e: Evidence, vector: Motion?): Guess? {
