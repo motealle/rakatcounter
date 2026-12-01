@@ -46,6 +46,12 @@ if version >= 5:
     press("انجام دوباره")
     if lookup("قیام") is None and lookup("رکوع") is None:
         raise RuntimeError("Session control did not restore a posture")
+    if version >= 10:
+        if lookup("زمان‌سنج موضع") is None or lookup("حمد") is None:
+            raise RuntimeError("The live phase pie or its phase label did not appear")
+        with open("dist/screen.png", "wb") as screenshot:
+            subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True)
+        print("Live phase pie and Hamd label passed")
     if version >= 8:
         if lookup("لاگ زنده") is None:
             raise RuntimeError("The live text log did not appear")
