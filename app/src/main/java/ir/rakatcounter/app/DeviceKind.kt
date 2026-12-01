@@ -10,4 +10,4 @@ internal fun Context.isWearable(): Boolean =
         getSystemService(UiModeManager::class.java).currentModeType == Configuration.UI_MODE_TYPE_WATCH
 
 internal fun Context.hasPrayerCamera(): Boolean =
-    packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)

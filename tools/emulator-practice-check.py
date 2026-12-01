@@ -38,7 +38,7 @@ if lookup("تمرین بدون حسگر") is None:
 press("تمرین بدون حسگر")
 for _ in range(5):
     press("حرکت بعدی")
-if lookup("۱") is None:
+if lookup("۲" if version >= 16 else "۱") is None:
     raise RuntimeError("Five guided movements did not register one rakat")
 press("پایان جلسه")
 print("Manual practice passed: one completed rakat after the second prostration")
@@ -56,13 +56,15 @@ if version >= 5:
     if lookup("قیام") is None and lookup("رکوع") is None:
         raise RuntimeError("Session control did not restore a posture")
     if version >= 10:
-        if lookup("زمان‌سنج موضع") is None or lookup("حمد") is None:
+        if lookup("زمان‌سنج موضع") is None or (version < 16 and lookup("حمد") is None):
             raise RuntimeError("The live phase pie or its phase label did not appear")
         if version >= 11:
             shown = [node.get("text", "") for node in read_screen().iter("node")]
             if not any("پخش تکبیر" in line for line in shown):
                 raise RuntimeError("The live log did not record the transition takbir")
             print("Transition takbir request passed")
+        if version >= 16 and not any("رکعت ۱ از" in line for line in shown):
+            raise RuntimeError("The live counter did not start at rakat one")
         if version >= 12 and not any("شاهد گذار · دستی" in line for line in shown):
             raise RuntimeError("The live phase display did not show the manual transition evidence")
         with open("dist/screen.png", "wb") as screenshot:

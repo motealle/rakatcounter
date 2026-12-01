@@ -48,8 +48,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -66,13 +68,13 @@ import androidx.compose.ui.unit.sp
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
-private val Ink = Color(0xFF101716)
-private val Panel = Color(0xFF192825)
-private val Line = Color(0xFF2D4540)
-private val Cream = Color(0xFFF4EFE0)
-private val Gold = Color(0xFFE9CA87)
-private val Muted = Color(0xFFAFC3BA)
-private val Mint = Color(0xFFA9DABC)
+private val Ink = Color(0xFF111418)
+private val Panel = Color(0xFF20252B)
+private val Line = Color(0xFF39434B)
+private val Cream = Color(0xFFF2F6F8)
+private val Gold = Color(0xFF52E4D1)
+private val Muted = Color(0xFFB6C2CC)
+private val Mint = Color(0xFF8CEBDF)
 private val Sahel = FontFamily(Font(R.font.sahel), Font(R.font.sahel_bold, FontWeight.Bold))
 private val corners = RoundedCornerShape(26.dp)
 private val prayers = linkedMapOf("صبح" to 2, "ظهر" to 4, "عصر" to 4,
@@ -102,7 +104,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var city by mutableIntStateOf(0)
     private var offset by mutableIntStateOf(0)
     private var cityChosen by mutableStateOf(false)
-    private var clock by mutableStateOf(ZonedDateTime.now(iranZone))
+    private var clock by mutableStateOf(ZonedDateTime.now())
     private var device by mutableStateOf<Int?>(null)
     private var previewed by mutableStateOf<Int?>(null)
     private var previewAt = 0L
@@ -125,10 +127,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private val clips by lazy { CueClips(this) }
     private val times get() = PrayerTimes.calculate(clock, selectedCity ?: prayerCities[city], offset)
-    private val suggestion get() = if (!cityChosen) null else times.advise(
-        clock.hour * 60 + clock.minute,
-        preferences.getStringSet("done-${clock.toLocalDate()}", emptySet()).orEmpty()
-    )
+    private val suggestion get() = defaultPrayer(clock.hour * 60 + clock.minute,
+        if (cityChosen) times else null,
+        preferences.getStringSet("done-${clock.toLocalDate()}", emptySet()).orEmpty())
+    private val rakatLabel get() = "رکعت ${fa(displayedRakat(completed, goal, active && !demo && stage == 5))} از ${fa(goal)}"
     private var demoIndex = 0
     private var stage by mutableIntStateOf(-1)
     private var revision by mutableIntStateOf(0)
@@ -163,7 +165,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var locating by mutableStateOf(false)
     private var locationNote by mutableStateOf("")
     private val locator by lazy { CityLocator(this) }
-    private val prayerZone get() = if (gpsCity == null) iranZone else java.time.ZoneId.systemDefault()
+    private val prayerZone get() = java.time.ZoneId.systemDefault()
     private val selectedCity get() = gpsCity ?: prayerCities[city].takeIf { cityChosen }
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (it.values.any { granted -> granted }) locateCity()
@@ -194,9 +196,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var cameraPreview by mutableStateOf<android.graphics.Bitmap?>(null)
     private val wearable by lazy { isWearable() }
     private var retryCameraStart = false
+    private var testCameraPending = false
+    private var testCamera by mutableStateOf<PixelCamera?>(null)
+    private var testFrame by mutableStateOf<android.graphics.Bitmap?>(null)
+    private var testStatus by mutableStateOf("")
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val retry = retryCameraStart
+        val testing = testCameraPending
         retryCameraStart = false
+        testCameraPending = false
+        if (testing) {
+            if (granted && tab == 2 && !active) startCameraTest()
+            else testStatus = "اجازهٔ دوربین داده نشد."
+            return@registerForActivityResult
+        }
         if (!granted) {
             cameraEnabled = false
             preferences.edit().putBoolean("visual-enabled", false).apply()
@@ -239,7 +252,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         pocket = preferences.getString("selected-pocket", null)?.takeIf { it in places } ?: places.first()
         floor = preferences.getBoolean("lab-floor", false)
         autoPlacement = preferences.getBoolean("lab-auto-placement", true)
-        cameraEnabled = !wearable && hasPrayerCamera() && preferences.getBoolean("visual-enabled", false)
+        cameraEnabled = !wearable && hasPrayerCamera() && preferences.getBoolean("visual-enabled", true)
         previewEnabled = preferences.getBoolean("visual-preview", false)
         quietCalls = preferences.getBoolean("quiet-calls", false)
         quietGranted = CallQuiet(this).granted
@@ -259,11 +272,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sessionTakbir = preferences.getBoolean("session-takbir", true)
         takbirOnTiming = preferences.getBoolean("takbir-timed", true)
         autoFeedback = preferences.getBoolean("feedback-auto", false)
-        autoPrayer = preferences.getBoolean("auto-prayer", false)
+        autoPrayer = preferences.getBoolean("auto-prayer", true)
         paceSetting = PaceSetting(preferences.getInt("prayer-pace", 100),
             preferences.getBoolean("prayer-pace-auto", true)).bounded()
         runCatching { FeedbackOutbox.schedule(this) }
-        if (autoPrayer) suggestion?.let { prayer = it }
+        if (autoPrayer) prayer = suggestion
         setContent {
             LaunchedEffect(Unit) {
                 PrayerSession.view.collect { session ->
@@ -296,7 +309,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         cameraPreview = session.cameraPreview
                         callsQuiet = session.callsQuiet
                         active = session.active
-                        prayer = session.prayer
+                        if (session.active || active) prayer = session.prayer
                         completed = session.completed
                         position = session.position
                         expected = session.expected
@@ -311,6 +324,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             LaunchedEffect(Unit) {
                 while (true) {
                     clock = ZonedDateTime.now(prayerZone)
+                    if (autoPrayer && !manualPrayer && !active && PrayerSession.pending == null) prayer = suggestion
                     delay(15_000)
                 }
             }
@@ -344,6 +358,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     override fun onPause() {
+        stopCameraTest()
         sensors.unregisterListener(this)
         movement = null
         stopMicrophone()
@@ -395,12 +410,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         if (autoPrayer && !manualPrayer) {
             clock = ZonedDateTime.now(prayerZone)
-            val recommended = suggestion
-            if (recommended == null) {
-                position = "زمان نماز روشن نیست. نام نماز را انتخاب کنید."
-                return
-            }
-            prayer = recommended
+            prayer = suggestion
         }
         val selected = if (wearable || prayer == "نافله" || (!autoPlacement && floor)) SessionMode.Silent else mode
         val explicitFloor = !wearable && !autoPlacement && floor
@@ -422,17 +432,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (explicitFloor && !useCamera && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 position = "حالت روی زمین به میکروفن نیاز دارد."
             } else {
-            PrayerSession.pending = SessionRequest(prayer, goal, pocket, explicitFloor, selected, device,
-                explicitFloor || detectPlacement || useVoice || selected != SessionMode.Silent,
-                detectPlacement, selectedCity, quietCalls, prayerZone, paceSetting, wearable, useCamera, useCamera && previewEnabled)
-            trace = null
-            try {
-                startForegroundService(Intent(this, PrayerSession::class.java))
-                manualPrayer = false
-            } catch (_: IllegalStateException) {
-                PrayerSession.pending = null
-                position = "جلسه آغاز نشد. دوباره از صفحهٔ شمارش امتحان کنید."
-            }
+                PrayerSession.pending = SessionRequest(prayer, goal, pocket, explicitFloor, selected, device,
+                    explicitFloor || detectPlacement || useVoice || selected != SessionMode.Silent,
+                    detectPlacement, selectedCity, quietCalls, prayerZone, paceSetting, wearable,
+                    useCamera, useCamera && previewEnabled)
+                trace = null
+                try {
+                    startForegroundService(Intent(this, PrayerSession::class.java))
+                    manualPrayer = false
+                } catch (_: IllegalStateException) {
+                    PrayerSession.pending = null
+                    position = "جلسه آغاز نشد. دوباره از صفحهٔ شمارش امتحان کنید."
+                }
             }
         }
         val prepare = {
@@ -666,7 +677,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Label("تشخیص با حرکت مچ", Muted, 11)
                 if (active) {
-                    Label("${fa(completed)} از ${fa(goal)} رکعت", Gold, if (compact) 19 else 23, true)
+                    Label(rakatLabel, Gold, if (compact) 19 else 23, true)
                     Label(prayerClock?.title ?: position, Cream, 15, true, align = TextAlign.Center)
                     prayerClock?.let { clock -> WearProgress(clock) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -787,7 +798,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         BackHandler(tab != 0 && !active) { if (microphone) stopMicrophone(); tab = 0 }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            listOf(Color(0xFF172A25), Ink, Ink)))) {
+            listOf(Color(0xFF252D35), Ink, Ink)))) {
             if (active && !demo) prayerClock?.let { WaitingGlow(it) }
             if (flash.value > 0f && takbirFlash.value == 0f && spokenFlash.value == 0f) {
                 val color = Color(0xFFFF901F)
@@ -966,7 +977,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(Modifier.weight(1f)) {
                         Label(position, Cream, 29, true)
-                        Label("${fa(completed)} از ${fa(goal)} رکعت · $prayer", Gold, 17, true)
+                        Label("$rakatLabel · $prayer", Gold, 17, true)
                     }
                     val clock = prayerClock
                     if (clock != null) PrayerPie(clock, icon, Modifier.size(88.dp))
@@ -1024,11 +1035,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             360f / goal - 10f, false, Offset(inset, inset), Size(edge, edge),
                             style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
                     }
-                    drawCircle(Color(0xFF263B34), radius = size.width * .41f, style = Stroke(1.dp.toPx()))
+                    drawCircle(Color(0xFF36414A), radius = size.width * .41f, style = Stroke(1.dp.toPx()))
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Label(fa(completed), Cream, 49, true)
-                    Label("از ${fa(goal)} رکعت", Muted, 14)
+                    Label(fa(if (active) displayedRakat(completed, goal, false) else goal), Cream, 49, true)
+                    Label(if (active) "رکعت جاری از ${fa(goal)}" else "تعداد رکعت", Muted, 14)
                 }
             }
             Label(position, Gold, 15, true,
@@ -1064,11 +1075,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { startSession(true) }) {
                 Label("تمرین بدون حسگر", Gold, 14)
             }
-            suggestion?.let { advised ->
-                TextButton(onClick = { manualPrayer = true; prayer = advised; completed = 0; position = "آماده"; log.clear() }) {
-                    Label("پیشنهاد اوقات شرعی · $advised", Gold, 13)
-                }
-            }
+            if (autoPrayer) Label("پیشنهاد ${if (cityChosen) "اوقات محلی" else "تقریبی با ساعت گوشی"} · $suggestion", Muted, 13)
             if (preferences.contains("last-session-log")) SessionLogPanel()
             if (preferences.contains("last-report")) {
                 TextButton(onClick = ::shareReport) { Label("اشتراک گزارش آخرین جلسه", Gold, 13) }
@@ -1379,15 +1386,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         preferences.edit().putInt("time-offset", offset).apply()
                     }) { Label(if (delta > 0) "+۱" else "−۱", Gold, 14) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Switch(checked = autoPrayer, onCheckedChange = {
-                        autoPrayer = it
-                        manualPrayer = false
-                        preferences.edit().putBoolean("auto-prayer", it).apply()
-                    })
-                    Label("انتخاب خودکار در زمان معتبر", Cream, 13)
-                }
-                Label("زمان‌های محاسباتی را با تقویم محل تطبیق دهید. برای ظهر، پیشنهاد خودکار تا ۳۰ دقیقه پس از اذان فعال است.", Muted, 13)
+                Label("زمان‌های محاسباتی را با تقویم مسجد تطبیق دهید.", Muted, 13)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(checked = autoPrayer, onCheckedChange = {
+                    autoPrayer = it
+                    manualPrayer = false
+                    preferences.edit().putBoolean("auto-prayer", it).apply()
+                    if (it) prayer = suggestion
+                })
+                Label("پیش‌انتخاب نماز با ساعت گوشی", Cream, 13)
             }
         }
         PanelCard {
@@ -1507,20 +1515,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
         }
         if (hasPrayerCamera()) PanelCard {
-            Label("قرینهٔ تصویر روی زمین", Cream, 18, true)
+            Label("افزایش دقت به کمک دوربین جلو", Cream, 18, true)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = cameraEnabled, onCheckedChange = {
                     cameraEnabled = it
                     preferences.edit().putBoolean("visual-enabled", it).apply()
                 })
-                Label("پردازش تصویر دوربین", Cream, 14)
+                Label("کمک به تشخیص هنگام نماز", Cream, 14)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = previewEnabled, enabled = cameraEnabled, onCheckedChange = {
                     previewEnabled = it
                     preferences.edit().putBoolean("visual-preview", it).apply()
                 })
-                Label("نمایش تصویر کوچک برای آزمون", Muted, 13)
+                Label("نمایش تصویر حین نماز", Muted, 13)
             }
             if (cameraEnabled) Label("گوشی را روی سطح ثابت، بین پا و مهر و با دوربین رو به بالا بگذارید. تصویر روی دستگاه پردازش می‌شود.", Muted, 13)
         }
@@ -1681,12 +1689,72 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    private fun stopCameraTest() {
+        testCamera?.stop()
+        testCamera = null
+        testFrame = null
+        testStatus = ""
+    }
+
+    private fun startCameraTest() {
+        if (active || testCamera != null || !hasPrayerCamera()) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            testCameraPending = true
+            cameraPermission.launch(Manifest.permission.CAMERA)
+            return
+        }
+        testStatus = "در حال باز کردن دوربین جلو…"
+        lateinit var probe: PixelCamera
+        probe = PixelCamera(this, true, { true }, { _, bitmap ->
+            runOnUiThread {
+                if (testCamera === probe && tab == 2 && !active) {
+                    testFrame = bitmap
+                    testStatus = "۵۰۰ × ۵۰۰ · تا ۸ فریم در ثانیه"
+                }
+            }
+        }, { message ->
+            runOnUiThread {
+                if (testCamera === probe) {
+                    testStatus = message
+                    if (message == PixelCamera.unavailable) {
+                        stopCameraTest()
+                        testStatus = "دوربین جلو باز نشد. دسترسی یا استفادهٔ برنامه‌های دیگر را بررسی کنید."
+                    }
+                }
+            }
+        })
+        testCamera = probe
+        probe.start()
+    }
+
+    @Composable
+    private fun CameraTestPanel() {
+        PanelCard {
+            Label("آزمون تصویری دوربین جلو", Cream, 19, true)
+            Primary(if (testCamera == null && testStatus.isBlank()) "نمایش تصویر دوربین جلو" else
+                if (testCamera == null) "تلاش دوباره" else "توقف پیش‌نمایش") {
+                if (testCamera == null) startCameraTest() else stopCameraTest()
+            }
+            testFrame?.let { frame ->
+                val image = remember(frame) { frame.asImageBitmap() }
+                Image(image, contentDescription = "تصویر زندهٔ دوربین جلو",
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                        .clip(RoundedCornerShape(15.dp)), contentScale = ContentScale.Fit)
+            }
+            if (testStatus.isNotBlank()) Label(testStatus, Mint, 13)
+        }
+    }
+
     @Composable
     private fun Sensors() {
         DisposableEffect(Unit) {
             startSensorPreview()
-            onDispose { sensors.unregisterListener(this@MainActivity) }
+            onDispose {
+                stopCameraTest()
+                sensors.unregisterListener(this@MainActivity)
+            }
         }
+        if (hasPrayerCamera()) CameraTestPanel()
         PanelCard {
             Label("آزمایش حسگرها", Cream, 21, true)
             val readings = listOf(

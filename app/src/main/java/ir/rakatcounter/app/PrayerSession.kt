@@ -525,8 +525,8 @@ class PrayerSession : Service(), SensorEventListener {
         if (cameraProbe != null) return
         val readyText = "قرینهٔ تصویر فعال"
         var cameraLabel = readyText
-        cameraProbe = PixelCamera(this, session.preview, { front ->
-            cameraStill && (if (front) cameraZ > 7.5f else cameraZ < -7.5f)
+        cameraProbe = PixelCamera(this, session.preview, {
+            cameraStill && cameraZ > 7.5f
         }, { cue, bitmap ->
             handler.post {
                 if (request !== session) return@post
@@ -737,11 +737,12 @@ class PrayerSession : Service(), SensorEventListener {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
         val snapshot = state.value
+        val rakat = displayedRakat(snapshot.completed, request?.target ?: 1, snapshot.stage == 5)
         val evidence = snapshot.extension?.let { "شاهد تمدید · $it" }
             ?: snapshot.transitionEvidence?.let { "شاهد گذار · $it" }
         return Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_app)
             .setContentTitle("رکعت‌شمار · ${snapshot.prayer} · ${paceText(snapshot.speed)}")
-            .setContentText(evidence ?: "رکعت کامل ${snapshot.completed} · ${snapshot.clock?.title ?: snapshot.recitation?.title ?: snapshot.position}")
+            .setContentText(evidence ?: "رکعت $rakat · ${snapshot.clock?.title ?: snapshot.recitation?.title ?: snapshot.position}")
             .setStyle(Notification.BigTextStyle().bigText(listOfNotNull(snapshot.position, evidence).joinToString("\n")))
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "قطع صدا", serviceAction(MUTE, 1)).build())

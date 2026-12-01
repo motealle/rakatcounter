@@ -17,12 +17,26 @@ internal val prayerCities = listOf(
 )
 internal val iranZone: ZoneId = ZoneId.of("Asia/Tehran")
 
+internal fun displayedRakat(completed: Int, goal: Int, inSecondSajda: Boolean): Int =
+    (completed + if (inSecondSajda) 0 else 1).coerceIn(1, goal.coerceAtLeast(1))
+
+internal fun defaultPrayer(minute: Int, times: PrayerTimes?, finished: Set<String>): String {
+    val schedule = times ?: PrayerTimes(300, 420, 720, 1080)
+    return schedule.advise(minute, finished) ?: when {
+        minute < schedule.dawn -> "عشا"
+        minute < schedule.noon -> "صبح"
+        minute < schedule.sunset -> if ("ظهر" in finished || minute >= schedule.noon + 150) "عصر" else "ظهر"
+        minute >= schedule.sunset + 75 -> "عشا"
+        else -> "مغرب"
+    }
+}
+
 internal data class PrayerTimes(val dawn: Int, val sunrise: Int, val noon: Int, val sunset: Int) {
     fun advise(minute: Int, finished: Set<String>): String? = when {
         minute in dawn until sunrise && "صبح" !in finished -> "صبح"
         minute in noon until sunset && "ظهر" in finished && "عصر" !in finished -> "عصر"
-        minute in noon..(noon + 30) && "ظهر" !in finished -> "ظهر"
-        minute >= sunset && "مغرب" !in finished -> "مغرب"
+        minute in noon until minOf(sunset, noon + 150) && "ظهر" !in finished -> "ظهر"
+        minute in sunset until (sunset + 75) && "مغرب" !in finished -> "مغرب"
         minute >= sunset && "عشا" !in finished -> "عشا"
         else -> null
     }
