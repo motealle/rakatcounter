@@ -21,8 +21,14 @@ for attempt in {1..15}; do
     if grep -F 'رکعت‌شمار' /tmp/rakatcounter-view.xml >/dev/null; then
         adb exec-out screencap -p > dist/screen.png
         test "$(wc -c < dist/screen.png)" -ge 15000
-        python3 tools/emulator-practice-check.py
-        exit 0
+        if python3 tools/emulator-practice-check.py; then
+            exit 0
+        fi
+        mkdir -p diagnostics
+        adb exec-out screencap -p > diagnostics/emulator.png
+        adb exec-out cat /sdcard/rakatcounter-view.xml > diagnostics/view.xml
+        adb logcat -d -b crash -t 80
+        exit 1
     fi
     sleep 1
 done

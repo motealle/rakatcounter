@@ -115,10 +115,14 @@ if version >= 11:
             break
         adb("shell", "input", "swipe", "540", "1770", "540", "430", "315")
     press("بررسی نسخهٔ تازه")
+    adb("shell", "input", "swipe", "540", "1680", "540", "1050", "340")
     for _ in range(12):
-        if lookup("آخرین نسخه نصب است.") is not None:
+        visible = [node.get("text", "") for node in read_screen().iter("node")]
+        if "آخرین نسخه نصب است." in visible:
             break
+        if any("بررسی نسخه ممکن نشد" in line for line in visible):
+            raise RuntimeError("The updater reported a request error")
         time.sleep(1)
     else:
-        raise RuntimeError("The app did not recognize that its installed APK is current")
+        raise RuntimeError(f"The update result was not visible: {visible}")
     print("In-app HTTPS update check passed")
