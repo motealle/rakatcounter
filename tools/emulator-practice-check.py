@@ -72,6 +72,9 @@ if version >= 5:
         if lookup("لاگ زنده") is None:
             raise RuntimeError("The live text log did not appear")
         press("کپی")
+        if version >= 15:
+            press("پاک‌کردن لاگ")
+            print("Clearing the live log passed")
     press("تایم‌لاین زنده")
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")
