@@ -12,6 +12,8 @@ if (( 10#$VERSION > 0 )); then
     fi
 fi
 adb install -r "dist/RakatCounter-$VERSION.apk"
+adb shell settings put secure anr_show_background 0
+adb shell am force-stop com.google.android.apps.nexuslauncher
 adb shell am start -W -n ir.rakatcounter.app/.MainActivity
 for attempt in {1..15}; do
     adb shell uiautomator dump /sdcard/rakatcounter-view.xml >/dev/null
