@@ -78,6 +78,16 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                 }
                 return
             }
+            PrayerWord.TasbihSequence -> {
+                tasbih.clear()
+                val spacing = ((end - at) / 3).coerceIn(260, 1900)
+                tasbih.addLast(end - 2 * spacing)
+                tasbih.addLast(end - spacing)
+                tasbih.addLast(end)
+                if (phase in listOf(2, 4) || phase == 0 && completed > 0) {
+                    protectUntil = maxOf(protectUntil, end + 850)
+                }
+            }
             PrayerWord.Tasbih -> {
                 val prior = tasbih.lastOrNull()
                 if (prior != null && end - prior < 230) return
@@ -201,7 +211,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         if (part == FirstInterval.Hamd) hamdStarted >= 0 else surahStarted >= 0
 
     fun timedFallback(at: Long): Guess? {
-        if (finished || at < heldUntil || future.isNotEmpty()) return null
+        if (finished || at < heldUntil) return null
         val window = window()
         val dwell = at - endedAt
         val extra = when {
@@ -212,11 +222,13 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         val origin = if (phase == 1 && surahStarted >= 0)
             maxOf(0L, surahStarted - endedAt - (first[FirstInterval.Hamd] ?: 26_060L)) else 0L
-        val limit = maxOf(window.min + 2000, window.mean + extra + origin.coerceAtMost(25_000L))
+        val limit = maxOf(window.min + 2000, window.mean + extra + origin.coerceAtMost(25_000L)) +
+            if (future.isEmpty()) 0L else 20_000L
         if (dwell < limit || at < protectUntil && dwell < limit + 6000L) return null
         val guess = Guess(at, phase, stages[phase], 0f, 0f, 0f, window.weight(dwell),
             false, false, dwell = dwell, timed = true)
         diagnostic = ""
+        future.clear()
         commit(Step(guess, null))
         return guess
     }
@@ -289,8 +301,9 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                 lexicalStart -> PrayerWord.Recitation.title
                 else -> heard?.title.orEmpty()
             }
-            val guess = Guess(now, phase, stages[phase], .86f, movement, .88f, timing,
-                triple, pocket, words = "$label · $wordSource", dwell = dwell)
+            val eventAt = if (opening) wordAt.coerceIn(endedAt, now) else now
+            val guess = Guess(eventAt, phase, stages[phase], .86f, movement, .88f, timing,
+                triple, pocket, words = "$label · $wordSource", dwell = eventAt - endedAt)
             diagnostic = ""
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
@@ -300,10 +313,12 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             candidateAfter = null
             return null
         }
-        if (salawatEnded && phase in listOf(2, 4, 0) && !opening &&
-            dwell >= window.min && (closeSajda || movement >= .32f || heard == PrayerWord.Takbir)) {
+        val quietAfterSalawat = floor && stable && e.sound <= maxOf(.003f, e.noise * 1.65f) && e.voice < .22f
+        if (salawatEnded && phase in listOf(2, 4, 0) && !opening && dwell >= window.min &&
+            (closeSajda || movement >= .32f || heard == PrayerWord.Takbir ||
+                quietAfterSalawat && dwell >= window.mean * 9 / 10)) {
             val guess = Guess(now, phase, stages[phase], .78f, movement, voice, timing,
-                false, pocket, words = "مکث پس از صلوات + قرینهٔ گذار", dwell = dwell)
+                false, pocket, words = "مکث پس از صلوات", dwell = dwell)
             diagnostic = ""
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
@@ -317,7 +332,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
         }
-        val postureWords = heard in setOf(PrayerWord.Recitation, PrayerWord.Bow, PrayerWord.Prostration, PrayerWord.Tasbih)
+        val postureWords = heard in setOf(PrayerWord.Recitation, PrayerWord.Bow, PrayerWord.Prostration, PrayerWord.Tasbih, PrayerWord.TasbihSequence)
         val bonus = if (lexical) .16f else 0f
         val rhythm = if (repeated && phase in listOf(2,4,0)) .07f else 0f
         val score = if (opening && !floor && stable && vector != null) .75f else if (floor)

@@ -37,7 +37,7 @@ internal object PrayerTiming {
             else -> null
         } ?: return null
         // The last measured interval includes the second prostration and possibly a stopped-clock delay.
-        // Standing geometry can corroborate an earlier rise; timing never emits a posture.
+        // Standing geometry can corroborate an earlier rise. The timed fallback adds a separate grace period.
         val min = if (stage == 0) maxOf(1700L, (first[FirstInterval.SecondProstration] ?: 8420L) * 65 / 100) else duration * 72 / 100
         return TimingWindow(duration, min.coerceAtLeast(450), duration + maxOf(1500L, duration / 2))
     }

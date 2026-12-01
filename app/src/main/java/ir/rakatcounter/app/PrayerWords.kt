@@ -5,13 +5,14 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
     Recitation("بسم الله الرحمن الرحیم"),
     Rise("سمع الله لمن حمده", setOf(2)),
     Tasbih("سبحان الله"),
+    TasbihSequence("سه بار سبحان الله"),
     Salawat("صلوات"),
     Rising("بحول الله و قوته اقوم و اقعد", setOf(0)),
     Bow("ذکر رکوع"),
     Prostration("ذکر سجده");
 
     companion object {
-        val samples = listOf(Takbir, Recitation, Rise, Tasbih, Salawat)
+        val samples = listOf(Takbir, Recitation, Rise, Tasbih, TasbihSequence, Salawat)
 
         fun match(text: String): List<PrayerWord> {
             val normalized = text.lowercase().replace(Regex("[\\u064B-\\u065F\\u0670\\u200Cـ]"), "")

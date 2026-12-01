@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 18541)
-Total output lines: 1356
-
 package ir.rakatcounter.app
 
 import android.Manifest
@@ -695,7 +692,115 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 if (transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { command(PrayerSession.PREVIOUS) }, enabled = canUndo,
-                        modifier = Modifier…1541 tokens truncated…l.scrollTo(scroll.maxValue) }
+                        modifier = Modifier.weight(1f).heightIn(min = 60.dp)) { Label("عقب", Gold, 20, true) }
+                    Button(onClick = { command(PrayerSession.NEXT) },
+                        enabled = completed < goal || canRedo,
+                        modifier = Modifier.weight(1f).heightIn(min = 60.dp)) {
+                        Label(if (canRedo) "انجام دوباره" else "جلو", Ink, 20, true)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { tab = 1 }) { Label("تایم‌لاین زنده", Gold, 14) }
+                TextButton(onClick = ::finishSession) { Label("پایان جلسه", Gold, 14) }
+            }
+            if (mode == SessionMode.Bluetooth) {
+                OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
+            }
+            SessionLogPanel()
+            return
+        }
+        PanelCard {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Label(if (active && demo) "تمرین دستی" else "نماز $prayer", Cream, 18, true)
+                Label(if (active && !demo) "● جلسهٔ فعال" else "● آماده", Mint, 12)
+            }
+            Box(Modifier.fillMaxWidth().height(153.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(144.dp)) {
+                    val inset = 7.dp.toPx()
+                    val edge = size.width - inset * 2
+                    for (part in 0 until goal) {
+                        drawArc(if (part < completed) Gold else Line, -90f + part * (360f / goal),
+                            360f / goal - 10f, false, Offset(inset, inset), Size(edge, edge),
+                            style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
+                    }
+                    drawCircle(Color(0xFF263B34), radius = size.width * .41f, style = Stroke(1.dp.toPx()))
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Label(fa(completed), Cream, 49, true)
+                    Label("از ${fa(goal)} رکعت", Muted, 14)
+                }
+            }
+            Label(position, Gold, 15, true,
+                Modifier.fillMaxWidth(), TextAlign.Center)
+        }
+        if (!active) {
+            PanelCard {
+                Label("انتخاب نماز", Cream, 16, true)
+                prayers.keys.chunked(3).forEach { group ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (name in group) FilterChip(selected = name == prayer, modifier = Modifier.weight(1f),
+                            onClick = {
+                                manualPrayer = true
+                                if (prayer != name) { prayer = name; completed = 0; position = "آماده"; log.clear() }
+                            }, label = { Label(name, if (name == prayer) Gold else Cream, 13) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Line))
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("خودکار", "داخل جیب", "روی زمین").forEachIndexed { index, title ->
+                    FilterChip(selected = if (index == 0) autoPlacement else !autoPlacement && floor == (index == 2),
+                        onClick = {
+                            autoPlacement = index == 0
+                            floor = index == 2
+                            preferences.edit().putBoolean("lab-floor", floor)
+                                .putBoolean("lab-auto-placement", autoPlacement).apply()
+                        }, label = { Label(title, Cream, 12) })
+                }
+            }
+            Primary("شروع شمارش با حسگر") { startSession(false) }
+            TextButton(onClick = { tab = 3 }) { Label("تنظیم زمان‌بندی رکعت اول", Gold, 14) }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { startSession(true) }) {
+                Label("تمرین بدون حسگر", Gold, 14)
+            }
+            suggestion?.let { advised ->
+                TextButton(onClick = { manualPrayer = true; prayer = advised; completed = 0; position = "آماده"; log.clear() }) {
+                    Label("پیشنهاد اوقات شرعی · $advised", Gold, 13)
+                }
+            }
+            if (preferences.contains("last-session-log")) SessionLogPanel()
+            if (preferences.contains("last-report")) {
+                TextButton(onClick = ::shareReport) { Label("اشتراک گزارش آخرین جلسه", Gold, 13) }
+            }
+        } else {
+            if (demo) Primary("حرکت بعدی") { nextDemo() }
+            else {
+                Label("در انتظار $expected", Muted, 14)
+                if (status.isNotBlank()) Label(status, Mint, 13)
+                TextButton(onClick = { tab = 1 }) { Label("تایم‌لاین زنده", Gold, 14) }
+                if (mode == SessionMode.Bluetooth) {
+                    OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
+                }
+            }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { finishSession() }) {
+                Label("پایان جلسه", Gold, 14)
+            }
+        }
+        if (log.isNotEmpty()) PanelCard {
+            Label("آخرین حرکت‌ها", Cream, 16, true)
+            log.take(6).forEach { Label(it, Muted, 14) }
+        }
+    }
+
+    @Composable
+    private fun SessionLogPanel() {
+        val lines = liveLines
+        val plain = if (lines.isNotEmpty()) lines.joinToString("\n") { it.formatted() }
+            else preferences.getString("last-session-log", "").orEmpty()
+        if (plain.isBlank()) return
+        val scroll = rememberScrollState()
+        LaunchedEffect(lines.lastOrNull()?.elapsed) { if (active) scroll.scrollTo(scroll.maxValue) }
         PanelCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
@@ -948,7 +1053,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
             if (!localAvailable) Label("گفتار محلی عربی در این دستگاه در دسترس نیست.", Muted, 12)
             Label("نمونه‌های تشخیص صدای من", Cream, 17, true)
-            Label("پس از زدن دکمه، ذکر را یک بار بگویید. برای سبحان‌الله هم فقط یک بار ضبط کنید. نمونه‌ها روی گوشی می‌مانند.", Muted, 13)
+            Label("هر ذکر را مطابق عنوان بخوانید. «سبحان‌الله» را یک‌بار و «سه بار سبحان‌الله» را پیوسته ضبط کنید. نمونه‌ها روی گوشی می‌مانند.", Muted, 13)
             for (word in PrayerWord.samples) {
                 val saved = remember(word, sampleRevision) { clips.sample(word) != null }
                 OutlinedButton(onClick = { captureWord(word) },
