@@ -67,13 +67,7 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
         if __import__("os").environ.get("VERSION") == "08":
             press("شروع اندازه‌گیری")
             time.sleep(1.0)
-            # The live elapsed time intentionally changes the button's text.
-            stop = next((node for node in read_screen().iter("node")
-                if (node.get("text") or "").startswith("توقف ·")), None)
-            if stop is None:
-                raise RuntimeError("Guided timing did not start")
-            x1, y1, x2, y2 = map(int, re.findall(r"\d+", stop.get("bounds", "")))
-            adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+            press("توقف اندازه‌گیری")
             if lookup("شروع اندازه‌گیری") is None:
                 raise RuntimeError("Guided timing did not return to idle")
             print("Two-tap guided timing passed")

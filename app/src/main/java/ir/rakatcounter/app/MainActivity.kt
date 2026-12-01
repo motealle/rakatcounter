@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import java.util.Locale
@@ -1008,7 +1009,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             elapsed = 0L
                             measuring = part
                         }
-                    }) { Label(if (running) "توقف · ${fa(seconds(elapsed))}" else "شروع اندازه‌گیری", Gold, 13) }
+                    }) { Label(if (running) "توقف اندازه‌گیری" else "شروع اندازه‌گیری", Gold, 13) }
+                    if (running) Label("${fa(seconds(elapsed))} ثانیه", Mint, 13,
+                        modifier = Modifier.clearAndSetSemantics { })
                 }
                 if (measureStatus.isNotBlank()) Label(measureStatus, Mint, 13)
                 Label("مقدار ۴۲٫۲۹ ثانیه برای رسیدن به قیام رکعت دوم تخمینی است.", Muted, 12)
