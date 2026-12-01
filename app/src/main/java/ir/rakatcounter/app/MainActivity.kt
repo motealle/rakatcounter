@@ -25,6 +25,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import java.util.Locale
@@ -791,7 +793,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }) { Label("شنیدن تکبیر ذخیره‌شده", Gold, 14) }
             if (takbirStatus.isNotBlank()) Label(takbirStatus, Muted, 13)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Switch(checked = quietCalls, onCheckedChange = {
+                Switch(checked = quietCalls, modifier = Modifier.semantics {
+                    contentDescription = "سکوت تماس"
+                }, onCheckedChange = {
                     quietCalls = it
                     preferences.edit().putBoolean("quiet-calls", it).apply()
                 })

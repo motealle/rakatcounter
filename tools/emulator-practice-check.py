@@ -13,7 +13,7 @@ def read_screen():
     return ET.fromstring(adb("exec-out", "cat", layout))
 
 def lookup(text):
-    return next((node for node in read_screen().iter("node") if node.get("text") == text), None)
+    return next((node for node in read_screen().iter("node") if text in (node.get("text"), node.get("content-desc"))), None)
 
 def press(text):
     node = lookup(text)
@@ -71,3 +71,20 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
             if lookup("شروع اندازه‌گیری") is None:
                 raise RuntimeError("Guided timing did not return to idle")
             print("Two-tap guided timing passed")
+            press("بستن")
+            adb("shell", "cmd", "notification", "allow_dnd", app)
+            before = adb("shell", "settings", "get", "global", "zen_mode").strip()
+            press("سکوت تماس")
+            press("شمارش")
+            press("شروع شمارش با حسگر")
+            if lookup("زنگ و لرزش تماس بی‌صداست") is None:
+                raise RuntimeError("The temporary call rule was not applied")
+            during = adb("shell", "settings", "get", "global", "zen_mode").strip()
+            if during != "1":
+                raise RuntimeError(f"Expected priority mode during the session, got {during}")
+            press("پایان جلسه")
+            time.sleep(1.0)
+            after = adb("shell", "settings", "get", "global", "zen_mode").strip()
+            if after != before:
+                raise RuntimeError(f"Previous Do Not Disturb mode was not restored: {before} -> {after}")
+            print("Temporary call rule activation and restoration passed")

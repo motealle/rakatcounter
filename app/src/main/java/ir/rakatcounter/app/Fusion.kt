@@ -70,7 +70,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         settled = past.lastOrNull { it.vector != null }?.vector
         reset(at)
         rebase = true
-        heldUntil = at + 1000
+        heldUntil = at + 4200
         return step.guess
     }
 
@@ -171,6 +171,10 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             }
         val dwell = now - endedAt
         val opening = phase == 0 && completed == 0
+        if (opening && future.isNotEmpty() && !floor && (movement < .34f || voice < .75f)) {
+            diagnostic = "اصلاح دستی · منتظر حرکت یا انجام دوباره"
+            return null
+        }
         val window = window()
         val timing = window.weight(dwell)
         val heard = word?.takeIf { now - wordAt in 0..1550 }
