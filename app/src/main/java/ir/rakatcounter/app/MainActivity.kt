@@ -49,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -84,7 +86,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var prayer by mutableStateOf("ظهر")
     private var pocket by mutableStateOf(places.first())
     private var movement by mutableStateOf<Motion?>(null)
-    private var rotation = 0f
     private var covered by mutableStateOf<Boolean?>(null)
     private var dark by mutableStateOf<Boolean?>(null)
     private var microphone by mutableStateOf(false)
@@ -187,6 +188,22 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun toast(message: String) {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
     }
+    private var cameraEnabled by mutableStateOf(false)
+    private var previewEnabled by mutableStateOf(false)
+    private var cameraHint by mutableStateOf("")
+    private var cameraPreview by mutableStateOf<android.graphics.Bitmap?>(null)
+    private val wearable by lazy { isWearable() }
+    private var retryCameraStart = false
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val retry = retryCameraStart
+        retryCameraStart = false
+        if (!granted) {
+            cameraEnabled = false
+            preferences.edit().putBoolean("visual-enabled", false).apply()
+            toast("مجوز دوربین داده نشد. شمارش با قرینه‌های دیگر ادامه دارد.")
+        }
+        if (retry) startSession(false)
+    }
     private var autoPlacement by mutableStateOf(true)
     private var placementHint by mutableStateOf("")
     private var quietCalls by mutableStateOf(false)
@@ -205,7 +222,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (it) action?.invoke() else {
             sound = "مجوز داده نشد"
             notice = "برای این قابلیت، مجوز میکروفن لازم است."
-            if (tab == 0 && (autoPlacement || !floor) && mode == SessionMode.Silent) action?.invoke()
+            if (tab == 0 && (wearable || autoPlacement || !floor || cameraEnabled) && mode == SessionMode.Silent) action?.invoke()
         }
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -222,6 +239,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         pocket = preferences.getString("selected-pocket", null)?.takeIf { it in places } ?: places.first()
         floor = preferences.getBoolean("lab-floor", false)
         autoPlacement = preferences.getBoolean("lab-auto-placement", true)
+        cameraEnabled = !wearable && hasPrayerCamera() && preferences.getBoolean("visual-enabled", false)
+        previewEnabled = preferences.getBoolean("visual-preview", false)
         quietCalls = preferences.getBoolean("quiet-calls", false)
         quietGranted = CallQuiet(this).granted
         useVoice = preferences.getBoolean("lab-voice", true)
@@ -265,7 +284,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         waitingForTrigger = session.clock?.let {
                             it.deadline != null && SystemClock.elapsedRealtime() >= it.normalEnd
                         } == true
-                        if (!session.active && session.feedbackId != null &&
+                        if (!wearable && !session.active && session.feedbackId != null &&
                             session.feedbackId != preferences.getString("last-rated-run", null)) {
                             sessionRatingId = session.feedbackId
                         }
@@ -273,6 +292,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         latestTimed = session.trace?.guesses?.lastOrNull()?.timed == true
                         liveLines = session.lines
                         placementHint = session.placementHint
+                        cameraHint = session.cameraHint
+                        cameraPreview = session.cameraPreview
                         callsQuiet = session.callsQuiet
                         active = session.active
                         prayer = session.prayer
@@ -310,13 +331,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val quiet = CallQuiet(this)
         quietGranted = quiet.granted
         if (!PrayerSession.view.value.active && PrayerSession.pending == null) quiet.restore()
-        val motionSensor = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        if (tab == 2 && !wearable && !active) startSensorPreview()
+    }
+
+    private fun startSensorPreview() {
+        val motion = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        motionSensor?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        listOf(Sensor.TYPE_GYROSCOPE, Sensor.TYPE_PROXIMITY, Sensor.TYPE_LIGHT).forEach { type ->
-            sensors.getDefaultSensor(type)?.let {
-                sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-            }
+        listOfNotNull(motion, sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY),
+            sensors.getDefaultSensor(Sensor.TYPE_LIGHT)).forEach {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
 
@@ -338,7 +361,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent) {
         val values = event.values
         when (event.sensor.type) {
-            Sensor.TYPE_GYROSCOPE -> rotation = sqrt(values[0]*values[0] + values[1]*values[1] + values[2]*values[2])
             Sensor.TYPE_PROXIMITY -> covered = values[0] < event.sensor.maximumRange
             Sensor.TYPE_LIGHT -> dark = values[0] < 10f
             Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER -> {
@@ -380,9 +402,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
             prayer = recommended
         }
-        val selected = if (prayer == "نافله" || (!autoPlacement && floor)) SessionMode.Silent else mode
-        val explicitFloor = !autoPlacement && floor
-        val detectPlacement = autoPlacement && selected == SessionMode.Silent
+        val selected = if (wearable || prayer == "نافله" || (!autoPlacement && floor)) SessionMode.Silent else mode
+        val explicitFloor = !wearable && !autoPlacement && floor
+        val detectPlacement = !wearable && autoPlacement && selected == SessionMode.Silent
+        val useCamera = !wearable && cameraEnabled && (explicitFloor || detectPlacement)
+        if (useCamera && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            retryCameraStart = true
+            cameraPermission.launch(Manifest.permission.CAMERA)
+            return
+        }
         if (selected == SessionMode.Bluetooth && !readyForBluetooth()) {
             tab = 3
             notice = "ابتدا آزمون خاموش را با همین جیب کامل کنید و صدای بلندگوی بلوتوث را بیازمایید."
@@ -391,12 +419,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val begin = {
             stopMicrophone()
             demo = false
-            if (explicitFloor && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (explicitFloor && !useCamera && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 position = "حالت روی زمین به میکروفن نیاز دارد."
             } else {
             PrayerSession.pending = SessionRequest(prayer, goal, pocket, explicitFloor, selected, device,
                 explicitFloor || detectPlacement || useVoice || selected != SessionMode.Silent,
-                detectPlacement, selectedCity, quietCalls, prayerZone, paceSetting)
+                detectPlacement, selectedCity, quietCalls, prayerZone, paceSetting, wearable, useCamera, useCamera && previewEnabled)
             trace = null
             try {
                 startForegroundService(Intent(this, PrayerSession::class.java))
@@ -618,6 +646,71 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
+    private fun WearScreen() {
+        val config = LocalConfiguration.current
+        val compact = config.screenWidthDp < 220
+        val side = if (config.isScreenRound) 25.dp else 12.dp
+        val green = Color(0xFF276443)
+        val glow = remember { Animatable(0f) }
+        LaunchedEffect(takbirAt) {
+            if (active && takbirAt > 0 && SystemClock.elapsedRealtime() - takbirAt in 0..1100) {
+                glow.snapTo(.86f)
+                glow.animateTo(0f, tween(740))
+            }
+        }
+        Box(Modifier.fillMaxSize().background(Ink)) {
+            if (active && glow.value > 0) Box(Modifier.fillMaxSize().background(green.copy(alpha = glow.value)))
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = side,
+                vertical = if (config.isScreenRound) 22.dp else 9.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Label("تشخیص با حرکت مچ", Muted, 11)
+                if (active) {
+                    Label("${fa(completed)} از ${fa(goal)} رکعت", Gold, if (compact) 19 else 23, true)
+                    Label(prayerClock?.title ?: position, Cream, 15, true, align = TextAlign.Center)
+                    prayerClock?.let { clock -> WearProgress(clock) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        TextButton(onClick = { command(PrayerSession.PREVIOUS) }, enabled = canUndo,
+                            modifier = Modifier.weight(1f)) { Label("عقب", Gold, 13) }
+                        TextButton(onClick = { command(PrayerSession.NEXT) }, enabled = completed < goal,
+                            modifier = Modifier.weight(1f)) { Label("جلو", Gold, 13) }
+                    }
+                    TextButton(onClick = ::finishSession) { Label("پایان جلسه", Gold, 13) }
+                } else {
+                    val options = prayers.keys.toList()
+                    OutlinedButton(onClick = {
+                        prayer = options[(options.indexOf(prayer) + 1) % options.size]
+                        manualPrayer = true
+                        completed = 0
+                    }) { Label("نماز $prayer", Cream, 15, true) }
+                    TextButton(onClick = {
+                        changePace(if (paceSetting.automatic) PaceSetting(200, false) else PaceSetting(100, true))
+                    }) { Label(if (paceSetting.automatic) "سرعت خودکار" else "سرعت ۲×", Gold, 13) }
+                    Primary("شروع نماز") { startSession(false) }
+                    if (liveLines.isNotEmpty() || preferences.contains("last-session-log")) {
+                        TextButton(onClick = ::clearPrayerLog) { Label("پاک‌کردن لاگ", Gold, 13) }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WearProgress(clock: PrayerClock) {
+        var now by remember(clock) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(clock) {
+            while (now < (clock.deadline ?: clock.normalEnd)) {
+                delay(120)
+                now = SystemClock.elapsedRealtime()
+            }
+        }
+        val span = (clock.normalEnd - clock.start).coerceAtLeast(1)
+        val fraction = ((now - clock.start).toFloat() / span).coerceIn(0f, 1f)
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(.77f),
+            color = if (fraction < 1f) Mint else Gold, trackColor = Line)
+    }
+
+    @Composable
     private fun PaceDialog() {
         var speed by remember { mutableIntStateOf(if (active) detectedPace else paceSetting.percent) }
         var automatic by remember { mutableStateOf(paceSetting.automatic) }
@@ -653,6 +746,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun Screen() {
+        if (wearable) { WearScreen(); return }
         if (showPace) PaceDialog()
         val flash = remember { Animatable(0f) }
         val takbirFlash = remember { Animatable(0f) }
@@ -909,6 +1003,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (mode == SessionMode.Bluetooth) {
                 OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
             }
+            if (cameraHint.isNotBlank()) CameraSessionPanel()
             SessionLogPanel()
             return
         }
@@ -998,11 +1093,31 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    private fun clearPrayerLog() {
+        preferences.edit().remove("last-session-log").remove("last-report").apply()
+        PrayerSession.clearDisplayedLog()
+        liveLines = emptyList()
+        log.clear()
+        toast("لاگ پاک شد.")
+    }
+
+    @Composable
+    private fun CameraSessionPanel() {
+        PanelCard {
+            Label(cameraHint, Mint, 13)
+            cameraPreview?.let { frame ->
+                val image = remember(frame) { frame.asImageBitmap() }
+                Image(image, contentDescription = "پیش‌نمایش قرینهٔ تصویر",
+                    modifier = Modifier.width(112.dp).height(84.dp))
+            }
+        }
+    }
+
     @Composable
     private fun SessionLogPanel() {
         val lines = liveLines
         val plain = if (lines.isNotEmpty()) lines.joinToString("\n") { it.formatted() }
-            else preferences.getString("last-session-log", "").orEmpty()
+            else if (!active) preferences.getString("last-session-log", "").orEmpty() else ""
         if (plain.isBlank()) return
         val scroll = rememberScrollState()
         LaunchedEffect(lines.lastOrNull()?.elapsed) { if (active) scroll.scrollTo(scroll.maxValue) }
@@ -1021,6 +1136,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     saveLogDocument.launch("RakatCounter-session.txt")
                 }) { Label("ذخیره", Gold, 13) }
             }
+            TextButton(onClick = ::clearPrayerLog) { Label("پاک‌کردن لاگ", Gold, 13) }
             Column(Modifier.fillMaxWidth().heightIn(max = 155.dp).verticalScroll(scroll)
                 .background(Ink, RoundedCornerShape(10.dp)).padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1390,6 +1506,24 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }) { Label(tone.label, Gold, 13) }
             }
         }
+        if (hasPrayerCamera()) PanelCard {
+            Label("قرینهٔ تصویر روی زمین", Cream, 18, true)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = cameraEnabled, onCheckedChange = {
+                    cameraEnabled = it
+                    preferences.edit().putBoolean("visual-enabled", it).apply()
+                })
+                Label("پردازش تصویر دوربین", Cream, 14)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = previewEnabled, enabled = cameraEnabled, onCheckedChange = {
+                    previewEnabled = it
+                    preferences.edit().putBoolean("visual-preview", it).apply()
+                })
+                Label("نمایش تصویر کوچک برای آزمون", Muted, 13)
+            }
+            if (cameraEnabled) Label("گوشی را روی سطح ثابت، بین پا و مهر و با دوربین رو به بالا بگذارید. تصویر روی دستگاه پردازش می‌شود.", Muted, 13)
+        }
         UpdatePanel()
         FeedbackPanel()
         if (notice.isNotBlank()) Label(notice, Gold, 14)
@@ -1549,6 +1683,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun Sensors() {
+        DisposableEffect(Unit) {
+            startSensorPreview()
+            onDispose { sensors.unregisterListener(this@MainActivity) }
+        }
         PanelCard {
             Label("آزمایش حسگرها", Cream, 21, true)
             val readings = listOf(

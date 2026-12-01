@@ -4,7 +4,8 @@ import kotlin.math.*
 
 internal data class Evidence(
     val elapsed: Long, val motion: Float, val tilt: Float, val sound: Float,
-    val voice: Float, val noise: Float, val near: Boolean?, val dark: Boolean?
+    val voice: Float, val noise: Float, val near: Boolean?, val dark: Boolean?,
+    val visual: VisualCue? = null
 )
 internal data class Guess(
     val elapsed: Long, val stage: Int, val name: String, val score: Float, val movement: Float,
@@ -20,7 +21,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private val timingProfile: Map<String, Long> = emptyMap(),
     private val first: Map<FirstInterval, Long> = emptyMap(), private val wordsEnabled: Boolean = false,
     private val postureTimes: Map<LearnedPosture, Long> = emptyMap(),
-    paceSetting: PaceSetting = PaceSetting(automatic = false)) {
+    paceSetting: PaceSetting = PaceSetting(automatic = false), private val wrist: Boolean = false) {
     private val pace = PrayerPace(paceSetting)
     val speed get() = pace.percent
     val automaticSpeed get() = pace.automatic
@@ -422,13 +423,14 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         } else 0f
         previousVector = vector
         previousElapsed = now
-        val moving = e.motion > .24f || (!floor && drift > .022f)
+        val moving = e.motion > (if (wrist) .34f else .24f) ||
+            (!floor && drift > (if (wrist) .028f else .022f))
         if (moving) {
             if (movedAt < 0 || now - previousMove > 850) movedAt = now
             previousMove = now
             quietAt = -1
         } else if (quietAt < 0) quietAt = now
-        val stable = quietAt >= 0 && now - quietAt >= 430
+        val stable = quietAt >= 0 && now - quietAt >= if (wrist) 540 else 430
         if (now < heldUntil) return null
         if (!floor && rebase) {
             if (!stable || vector == null) return null
@@ -437,13 +439,13 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             movedAt = -1
         }
         val angle = if (vector != null) settled?.angle(vector) ?: 0f else 0f
-        val recentMove = movedAt >= 0 && now - previousMove <= 1600 && previousMove - movedAt >= 120
+        val recentMove = movedAt >= 0 && now - previousMove <= 1600 && previousMove - movedAt >= if (wrist) 170 else 120
         val reference = when (phase) { 2 -> references[0]; 5 -> references[3]; else -> references[phase] }
         val fit = if (reference != null && vector != null) (1f - reference.angle(vector) / 46f).coerceIn(0f, 1f) else .40f
-        val pocket = e.near == true || e.dark == true
+        val pocket = !wrist && (e.near == true || e.dark == true)
         val nearby = reference != null && fit >= .62f
         val movement = if (!floor && stable && recentMove)
-            ((angle - 4) / 24f).coerceIn(0f, 1f) * (.79f + .17f * fit + if (pocket) .04f else 0f) else 0f
+            ((angle - (if (wrist) 9 else 4)) / (if (wrist) 34f else 24f)).coerceIn(0f, 1f) * (.79f + .17f * fit + if (pocket) .04f else 0f) else 0f
         val closeSajda = floor && expectsSajdaEnd && now - closeCueAt in 0..850
         val voice = if (closeSajda) .90f else if (peakedAt >= 0 && now - peakedAt in 0..1400) peaked else 0f
         val repeated = peaks.size >= 3 && now - peaks.last().first <= 1050 &&
@@ -497,6 +499,18 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             candidateAfter = null
             return null
         }
+        val visualAgreement = floor && !moving && now >= earlyGate && !secondStanding &&
+            !opening && future.isEmpty() && voice >= .59f &&
+            e.visual?.let { it.at > endedAt && now - it.at in 0..1200 &&
+                it.supports(phase) && peakedAt >= endedAt && abs(it.at - peakedAt) <= 950 } == true
+        if (visualAgreement) {
+            val clue = "تغییر تصویر و پالس گفتار"
+            val guess = Guess(now, phase, stages[phase], .79f, 0f, voice, timing,
+                false, pocket, words = clue, dwell = dwell, pace = speed)
+            diagnostic = ""
+            commit(Step(guess, null))
+            return guess
+        }
         val quietAfterSalawat = floor && stable && e.sound <= maxOf(.003f, e.noise * 1.65f) && e.voice < .22f
         if (salawatEnded && phase in listOf(2, 4, 0) && !opening && now >= earlyGate &&
             (closeSajda || movement >= .32f || heard == PrayerWord.Takbir ||
@@ -546,7 +560,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         // Early standing speech can be recitation or qunut. Hold for stronger evidence.
         val earlyReading = phase == 1 && dwell < window.mean *
             (if (floor && completed == 0 && first.isNotEmpty()) .87 else .52)
-        val strongMotion = movement >= .56f
+        val strongMotion = movement >= (if (wrist) .62f else .56f)
         val firstStandWithoutMotion = floor && phase == 0 && completed == 1 &&
             dwell < window.mean * .72 && heard != PrayerWord.Rising && !closeSajda
         val strongVoice = voice >= .77f && !firstStandWithoutMotion && (lexical || !earlyReading)
@@ -578,7 +592,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                 closeSajda -> "سکوت پس از ذکر نزدیک سجده"
                 lexical && heard != null -> "${heard.title} · $wordSource"
                 movement >= .29f && voice >= .60f -> "حرکت و پالس گفتار"
-                movement >= .29f -> "تغییر زاویه و سکون"
+                movement >= .29f -> if (wrist) "چرخش و سکون مچ" else "تغییر زاویه و سکون"
                 voice > 0f -> "پالس گفتار"
                 else -> "پایداری حسگر حرکت"
             }, dwell = dwell, pace = speed)

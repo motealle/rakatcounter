@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.graphics.Bitmap
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.GeomagneticField
@@ -37,7 +38,8 @@ internal data class SessionRequest(
     val prayer: String, val target: Int, val pocket: String, val floor: Boolean,
     val mode: SessionMode, val device: Int?, val listen: Boolean,
     val autoPlacement: Boolean = false, val city: PrayerCity? = null, val silenceCalls: Boolean = false,
-    val zone: java.time.ZoneId = iranZone, val pace: PaceSetting = PaceSetting()
+    val zone: java.time.ZoneId = iranZone, val pace: PaceSetting = PaceSetting(),
+    val wrist: Boolean = false, val camera: Boolean = false, val preview: Boolean = false
 )
 
 internal data class SessionLogLine(val elapsed: Long, val text: String, val kind: String) {
@@ -59,6 +61,7 @@ internal data class SessionView(
     val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
     val clock: PrayerClock? = null, val recitation: FirstInterval? = null,
     val extension: String? = null, val transitionEvidence: String? = null, val speed: Int = 100,
+    val cameraHint: String = "", val cameraPreview: Bitmap? = null,
     val takbirAt: Long = 0, val spokenNotice: SpokenNotice? = null,
     val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
 )
@@ -78,6 +81,9 @@ class PrayerSession : Service(), SensorEventListener {
         private val state = MutableStateFlow(SessionView())
         internal val view = state.asStateFlow()
         internal var pending: SessionRequest? = null
+        internal fun clearDisplayedLog() {
+            state.value = state.value.copy(history = emptyList(), lines = emptyList())
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -87,6 +93,13 @@ class PrayerSession : Service(), SensorEventListener {
     private var request: SessionRequest? = null
     private var paceSetting = PaceSetting()
     private var floor = false
+    private var hasMotionSensor = false
+    private var canUseCamera = false
+    private var cameraProbe: PixelCamera? = null
+    private var vision: VisualCue? = null
+    private var visualTooDark = false
+    @Volatile private var cameraZ = 0f
+    @Volatile private var cameraStill = false
     private var qibla: Double? = null
     private var heading: Double? = null
     private var declination = 0f
@@ -165,6 +178,11 @@ class PrayerSession : Service(), SensorEventListener {
                 }
             }
             val tracker = engine ?: return
+            cameraZ = vector?.z ?: 0f
+            cameraStill = floor && placement.flatAndStill && now - lastMotion < 1200
+            if (!cameraStill && state.value.cameraPreview != null) {
+                state.value = state.value.copy(cameraPreview = null)
+            }
             val aligned = heading?.takeIf { now - headingAt < 2500 }?.let { direction ->
                 qibla?.let { target -> QiblaGeometry.offset(direction, target) < 23 }
             } == true
@@ -179,7 +197,8 @@ class PrayerSession : Service(), SensorEventListener {
                 floor -> "روی سطح ثابت"
                 else -> "حالت همراه بدن"
             }
-            val sample = Evidence(elapsed, motion, tilt, a.level, a.voice, a.noise, proximity, lowLight)
+            val sample = Evidence(elapsed, motion, tilt, a.level, a.voice, a.noise, proximity, lowLight,
+                vision?.takeIf { cameraStill && !visualTooDark })
             val old = state.value
             val reading = tracker.measuredPartAt(elapsed)
             val clock = tracker.clock(elapsed)?.absolute(startedAt) ?: closingClock
@@ -243,7 +262,7 @@ class PrayerSession : Service(), SensorEventListener {
         override fun run() {
             val session = request ?: return
             val now = SystemClock.elapsedRealtime()
-            if (!floor && now - lastMotion > 6000L) {
+            if (!floor && hasMotionSensor && now - lastMotion > 6000L) {
                 finish(false, "جریان دادهٔ حسگر قطع شد.")
                 return
             }
@@ -288,6 +307,8 @@ class PrayerSession : Service(), SensorEventListener {
             stopSelf()
             return START_NOT_STICKY
         }
+        canUseCamera = session.camera && !session.wrist && hasPrayerCamera() &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val useMic = session.listen && checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         request = session
@@ -320,17 +341,17 @@ class PrayerSession : Service(), SensorEventListener {
         state.value = SessionView(active = true, prayer = session.prayer, position = "جلسه آماده است",
             expected = stages[0], mode = session.mode, microphone = useMic,
             clock = openingClock(), speed = paceSetting.percent,
+            cameraHint = if (canUseCamera) "قرینهٔ تصویر · منتظر قرارگیری روی سطح ثابت" else "",
             output = if (session.mode == SessionMode.Bluetooth) "بلوتوث مسلح" else session.mode.label,
             placementHint = if (session.autoPlacement) "در حال تشخیص قرارگیری" else "")
         val paceMode = if (paceSetting.automatic) "خودکار" else "دستی"
         log("شروع جلسه · ${session.prayer} · ${session.target} رکعت · سرعت $paceMode ${paceText(paceSetting.percent)}", "start")
         try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
-                    if (useMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-                startForeground(notificationId, notification(), type)
-            } else if (Build.VERSION.SDK_INT >= 30 && useMic) {
-                startForeground(notificationId, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            if (Build.VERSION.SDK_INT >= 30) {
+                val mic = if (useMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+                val camera = if (canUseCamera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+                val special = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+                startForeground(notificationId, notification(), mic or camera or special)
             } else if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(notificationId, notification(), 0)
             } else startForeground(notificationId, notification())
@@ -348,7 +369,8 @@ class PrayerSession : Service(), SensorEventListener {
             val motion = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
                 ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             val hasMotion = motion != null && sensors.registerListener(this, motion, SensorManager.SENSOR_DELAY_GAME)
-            if (!session.floor && !hasMotion) {
+            hasMotionSensor = hasMotion
+            if (!session.floor && !session.wrist && !hasMotion) {
                 finish(false, "حسگر حرکت فعال نشد.")
                 return START_NOT_STICKY
             }
@@ -480,7 +502,7 @@ class PrayerSession : Service(), SensorEventListener {
         val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
         val timings = FirstInterval.entries.associateWith { it.load(prefs) }
         val postureTimes = store.postureProfile(floor, timings)
-        val tracker = Fusion(floor, session.target, movement, voice, store.profile(floor), timings, wordsEnabled, postureTimes, paceSetting)
+        val tracker = Fusion(floor, session.target, movement, voice, store.profile(floor), timings, wordsEnabled, postureTimes, paceSetting, wrist = session.wrist)
         postureTimes.forEach { (posture, ms) ->
             log("زمان‌بندی آموخته‌شده · ${posture.title} · ${ms / 1000.0} ثانیه", "phase")
         }
@@ -488,8 +510,46 @@ class PrayerSession : Service(), SensorEventListener {
         recentWords.sortedBy { it.end }.forEach { tracker.speech(it.start, it.end, it.word, it.source) }
         lastPulse?.let { (at, acoustic) -> tracker.voice(at, acoustic.peak, acoustic.timbre) }
         lastPulse = null
-        log(if (floor) "حالت تشخیص · سطح ثابت" else "حالت تشخیص · همراه بدن", "start")
-        if (floor && !state.value.microphone) log("روی سطح ثابت · برای تشخیص صوتی، میکروفن را مجاز کنید.")
+        log(when {
+            session.wrist -> "حالت تشخیص · حسگرهای مچ"
+            floor -> "حالت تشخیص · سطح ثابت"
+            else -> "حالت تشخیص · همراه بدن"
+        }, "start")
+        if (canUseCamera && floor) startCamera(session)
+        else if (canUseCamera) state.value = state.value.copy(cameraHint = "قرینهٔ تصویر فقط روی سطح ثابت فعال می‌شود.")
+        if (floor && !state.value.microphone) log("روی سطح ثابت · برای ترکیب تصویر و گفتار، میکروفن را مجاز کنید.")
+        if (session.wrist && !hasMotionSensor) log("حسگر مچ در دسترس نیست؛ قرینهٔ صوتی و زمان‌بندی فعال می‌ماند.")
+    }
+
+    private fun startCamera(session: SessionRequest) {
+        if (cameraProbe != null) return
+        val readyText = "قرینهٔ تصویر فعال"
+        var cameraLabel = readyText
+        cameraProbe = PixelCamera(this, session.preview, { front ->
+            cameraStill && (if (front) cameraZ > 7.5f else cameraZ < -7.5f)
+        }, { cue, bitmap ->
+            handler.post {
+                if (request !== session) return@post
+                val cueElapsed = cue.copy(at = cue.at - startedAt)
+                visualTooDark = !cue.usable
+                val previous = vision
+                if (!cue.usable || previous == null ||
+                    cueElapsed.at - previous.at > 850 || cue.motion >= previous.motion) vision = cueElapsed
+                val title = if (cue.usable) cameraLabel else "$cameraLabel · نور یا بافت ناکافی"
+                val view = state.value
+                if (view.cameraHint != title || bitmap != null) {
+                    state.value = view.copy(cameraHint = title, cameraPreview = bitmap)
+                }
+            }
+        }, { label ->
+            handler.post {
+                if (request === session) {
+                    cameraLabel = label
+                    vision = null
+                    state.value = state.value.copy(cameraHint = label, cameraPreview = null)
+                }
+            }
+        }).also { it.start() }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -750,6 +810,10 @@ class PrayerSession : Service(), SensorEventListener {
         request = null
         engine = null
         sensors.unregisterListener(this)
+        cameraProbe?.stop()
+        cameraProbe = null
+        vision = null
+        state.value = state.value.copy(cameraPreview = null, cameraHint = "")
         handler.removeCallbacksAndMessages(null)
         speech?.release()
         speech = null
