@@ -45,6 +45,7 @@ for attempt in {1..15}; do
         adb exec-out screencap -p > dist/screen.png
         test "$(wc -c < dist/screen.png)" -ge 15000
         if python3 tools/emulator-practice-check.py; then
+            test "$(wc -c < dist/screen.png)" -ge 15000
             exit 0
         fi
         mkdir -p diagnostics

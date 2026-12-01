@@ -72,17 +72,20 @@ if version >= 5:
     if version >= 10:
         if lookup("زمان‌سنج موضع") is None or (version < 16 and lookup("حمد") is None):
             raise RuntimeError("The live phase pie or its phase label did not appear")
-        if version >= 11:
-            shown = [node.get("text", "") for node in read_screen().iter("node")]
-            if not any("پخش تکبیر" in line for line in shown):
-                raise RuntimeError("The live log did not record the transition takbir")
-            print("Transition takbir request passed")
+        shown = [node.get("text", "") for node in read_screen().iter("node")]
         if version >= 16 and not any("رکعت ۱ از" in line for line in shown):
             raise RuntimeError("The live counter did not start at rakat one")
         if version >= 12 and not any("شاهد گذار · دستی" in line for line in shown):
             raise RuntimeError("The live phase display did not show the manual transition evidence")
         with open("dist/screen.png", "wb") as screenshot:
             subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True)
+        if version >= 16:
+            adb("shell", "input", "swipe", "540", "1440", "540", "930", "380")
+            shown = [node.get("text", "") for node in read_screen().iter("node")]
+        if version >= 11:
+            if not any("پخش تکبیر" in line for line in shown):
+                raise RuntimeError("The live log did not record the transition takbir")
+            print("Transition takbir request passed")
         print("Live phase pie and Hamd label passed")
     if version >= 8:
         if lookup("لاگ زنده") is None:
@@ -91,6 +94,8 @@ if version >= 5:
         if version >= 15:
             press("پاک‌کردن لاگ")
             print("Clearing the live log passed")
+    if version >= 16 and lookup("تایم‌لاین زنده") is None:
+        adb("shell", "input", "swipe", "540", "940", "540", "1440", "380")
     press("تایم‌لاین زنده")
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")
