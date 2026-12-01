@@ -54,6 +54,8 @@ if version >= 5:
             if not any("پخش تکبیر" in line for line in shown):
                 raise RuntimeError("The live log did not record the transition takbir")
             print("Transition takbir request passed")
+        if version >= 12 and not any("شاهد گذار · دستی" in line for line in shown):
+            raise RuntimeError("The live phase display did not show the manual transition evidence")
         with open("dist/screen.png", "wb") as screenshot:
             subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True)
         print("Live phase pie and Hamd label passed")
