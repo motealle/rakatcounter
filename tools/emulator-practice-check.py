@@ -33,6 +33,11 @@ if version >= 13:
         raise RuntimeError("Could not switch back to automatic prayer pace")
     print("Prayer pace selector and 2× preset passed")
 
+if version >= 17:
+    press("تم روشن")
+    press("تم تیره")
+    print("Light and dark theme switching passed")
+
 if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm", "list", "features").splitlines():
     adb("shell", "pm", "grant", "ir.rakatcounter.app", "android.permission.CAMERA")
     press("حسگرها")
