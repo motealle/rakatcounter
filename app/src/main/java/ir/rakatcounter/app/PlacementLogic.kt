@@ -19,14 +19,14 @@ internal class PlacementLogic {
     var flatAndStill = false
         private set
 
-    fun observe(at: Long, vector: Motion?, motion: Float): Boolean? {
+    fun observe(at: Long, vector: Motion?, motion: Float, percent: Int = 100): Boolean? {
         val norm = vector?.let { sqrt(it.x*it.x + it.y*it.y + it.z*it.z) } ?: 0f
         val flat = vector != null && norm in 7.8f..11.8f && abs(vector.z) / norm >= .96
         flatAndStill = flat && motion < .12f
         if (!flatAndStill) stableAt = -1L
         else if (stableAt < 0) stableAt = at
-        if (at >= 3800 && stableAt >= 0 && at - stableAt >= 1650) return true
-        if (at >= 5600) return false
+        if (at >= 3800L.atPace(percent) && stableAt >= 0 && at - stableAt >= 1650L.atPace(percent)) return true
+        if (at >= 5600L.atPace(percent).coerceAtMost(6200)) return false
         return null
     }
 }

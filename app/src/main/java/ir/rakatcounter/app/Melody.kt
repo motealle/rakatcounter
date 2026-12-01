@@ -50,12 +50,12 @@ internal class MelodyPlayer(context: Context) {
 
     fun play(melody: Melody) = play(melody.pcm)
 
-    fun play(pcm: ShortArray) {
+    fun play(pcm: ShortArray, speed: Float = 1f) {
         stop()
         val speaker = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return
         player = RoutedCueOutput(audio, speaker.id, bluetooth = false).also {
-            it.play(pcm) { }
+            it.play(pcm, speed) { }
         }
     }
 

@@ -23,7 +23,7 @@ internal class LabTrace(private val context: Context) {
                         it.getInt(7).let { v -> if (v < 0) null else v == 1 }) },
                     rows("guesses").map { Guess(it.getLong(0), it.getInt(1), it.getString(2),
                         it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
-                        it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8), it.optBoolean(9), it.optString(10), it.optLong(11), it.optBoolean(12)) },
+                        it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8), it.optBoolean(9), it.optString(10), it.optLong(11), it.optBoolean(12), it.optInt(13, 100).coerceIn(75, 200)) },
                     root.optJSONObject("votes")?.let { votes ->
                         votes.keys().asSequence().associateWith { votes.getInt(it) }
                     }.orEmpty(), root.optInt("target", 4))
@@ -37,7 +37,7 @@ internal class LabTrace(private val context: Context) {
             .put("samples", JSONArray(run.samples.map { JSONArray(listOf(it.elapsed, it.motion.number(),
                 it.tilt.number(), it.sound.number(), it.voice.number(), it.noise.number(), it.near.flag(), it.dark.flag())) }))
             .put("guesses", JSONArray(run.guesses.map { JSONArray(listOf(it.elapsed, it.stage, it.name, it.score.number(),
-                it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket, it.manual, it.words, it.dwell, it.timed)) }))
+                it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket, it.manual, it.words, it.dwell, it.timed, it.pace)) }))
             .put("votes", JSONObject(run.votes))
         val pending = File(store, "${run.id}.tmp")
         pending.writeText(root.toString())
@@ -71,7 +71,7 @@ internal class LabTrace(private val context: Context) {
                 val previousManual = run.guesses.getOrNull(i - 1)?.manual == true
                 if (guess.dwell <= 0 || guess.manual || guess.timed || previousManual || run.votes[guess.elapsed.toString()] != 1)
                     null
-                else PrayerTiming.key(guess.stage, i / stages.size, run.target) to guess.dwell
+                else PrayerTiming.key(guess.stage, i / stages.size, run.target) to guess.dwell * guess.pace / 100
             }
         }.groupBy({ it.first }, { it.second }).mapValues { (key, values) ->
             val base = when (key) {
@@ -96,7 +96,7 @@ internal class LabTrace(private val context: Context) {
                         "تأیید دیرهنگام" !in entry.words &&
                         run.votes[entry.elapsed.toString()] != -1 &&
                         run.votes[exit.elapsed.toString()] == 1
-                    (run.id to exit.dwell).takeIf { valid }
+                    (run.id to (exit.dwell * exit.pace / 100)).takeIf { valid }
                 }
             }
             posture.estimate(preferred.getValue(posture.interval), samples)?.let { posture to it }

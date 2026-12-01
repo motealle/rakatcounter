@@ -17,7 +17,7 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
 
         fun match(text: String): List<PrayerWord> {
             val normalized = text.lowercase().replace(Regex("[\\u064B-\\u065F\\u0670\\u200Cـ]"), "")
-                .replace('أ','ا').replace('إ','ا').replace('آ','ا').replace('ى','ی')
+                .replace('أ','ا').replace('إ','ا').replace('آ','ا').replace('ٱ','ا').replace('ى','ی')
                 .replace('ي','ی').replace('ك','ک').replace(Regex("[^\\p{L}]"), "")
             return tokens.findAll(normalized).map { found ->
                 when {
@@ -34,7 +34,7 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
             }.toList()
         }
 
-        private val tokens = Regex("سمعاللهلمنحمده|بحولاللهوقوته[ا]?قومو[ا]?قعد|ربنااتنافیدنیا|ربنااتنافیالدنیا|ربنااغفرلنا|اللهماغفرلنا|اللهمصلعلیمحمد(?:و(?:ال)?محمد)?|سبحانربیالعظیم|سبحانربیالاعلی|سبحانالله|بسمالله(?:الرحمنالرحیم)?|اللهاکبر")
+        private val tokens = Regex("سمعاللهلمنحمده|بحولاللهوقوته[ا]?قومو[ا]?قعد|ربنااتنافیدنیا|ربنااتنافیالدنیا|ربنااغفرلنا|اللهماغفرلنا|اللهمصلعلیمحمد(?:و(?:ال)?محمد)?|سبحانربیالعظیم|سبحانربیالاعلی|سبحانالله|بسمالله(?:الرحمنالرحیم)?|الله(?:و)?اکبر")
     }
 }
 

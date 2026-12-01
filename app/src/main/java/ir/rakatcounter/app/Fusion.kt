@@ -9,7 +9,8 @@ internal data class Evidence(
 internal data class Guess(
     val elapsed: Long, val stage: Int, val name: String, val score: Float, val movement: Float,
     val voice: Float, val timing: Float, val repeat: Boolean, val pocket: Boolean,
-    val manual: Boolean = false, val words: String = "", val dwell: Long = 0L, val timed: Boolean = false
+    val manual: Boolean = false, val words: String = "", val dwell: Long = 0L, val timed: Boolean = false,
+    val pace: Int = 100
 )
 
 internal val stages = listOf("قیام", "رکوع", "برخاستن از رکوع", "سجدهٔ اول", "نشستن", "سجدهٔ دوم")
@@ -18,7 +19,17 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private val motionWeight: Float = 1f, private val voiceWeight: Float = 1f,
     private val timingProfile: Map<String, Long> = emptyMap(),
     private val first: Map<FirstInterval, Long> = emptyMap(), private val wordsEnabled: Boolean = false,
-    private val postureTimes: Map<LearnedPosture, Long> = emptyMap()) {
+    private val postureTimes: Map<LearnedPosture, Long> = emptyMap(),
+    paceSetting: PaceSetting = PaceSetting(automatic = false)) {
+    private val pace = PrayerPace(paceSetting)
+    val speed get() = pace.percent
+    val automaticSpeed get() = pace.automatic
+    private var paceChangedInPhase = false
+    fun setPace(setting: PaceSetting) {
+        pace.set(setting)
+        paceChangedInPhase = true
+    }
+    private fun scaled(ms: Long) = ms.atPace(speed)
     private val references = mutableMapOf<Int, Motion>()
     private var settled: Motion? = null
     private var quietAt = -1L
@@ -35,7 +46,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private var candidatePhase = -1
     var diagnostic = ""
         private set
-    private data class Step(val guess: Guess, val vector: Motion?)
+    private data class Step(val guess: Guess, val vector: Motion?, val cueAt: Long? = null)
     private val past = mutableListOf<Step>()
     private val future = ArrayDeque<Step>()
     private val peaks = ArrayDeque<Pair<Long, Float>>()
@@ -54,7 +65,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             (!finished || finalSajdaActive) }
 
     private fun protect(end: Long, phrase: PrayerWord) {
-        protectUntil = maxOf(protectUntil, end + 1800)
+        protectUntil = maxOf(protectUntil, end + scaled(1800).coerceAtLeast(900))
         holdReason = phrase
     }
 
@@ -76,7 +87,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                     lexicalStart = true
                     hamdStarted = at
                 } else if (phase == 1 && completed in 0..1) {
-                    val hamd = first[FirstInterval.Hamd] ?: 26_060L
+                    val hamd = duration(FirstInterval.Hamd)
                     if (hamdStarted < 0 && dwell < hamd * 4 / 10) hamdStarted = at
                     else if (surahStarted < 0 && at - maxOf(endedAt, hamdStarted) >= hamd * 55 / 100) {
                         surahStarted = at
@@ -142,6 +153,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     fun undo(at: Long): Guess? {
         val step = past.removeLastOrNull() ?: return null
+        pace.reset()
         future.addFirst(step)
         phase = past.size % stages.size
         completed = past.size / stages.size
@@ -155,6 +167,12 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     }
 
     private fun commit(item: Step) {
+        val previousCue = past.lastOrNull()?.cueAt
+        val cueTime = item.cueAt
+        if (previousCue != null && cueTime != null && !paceChangedInPhase &&
+            phase != 0 && !(phase == 1 && completed == 1)) {
+            pace.observe(phase, baseWindow().mean, cueTime - previousCue)
+        }
         past.add(item)
         if (item.vector != null && !floor) {
             settled = item.vector
@@ -171,6 +189,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private fun reset(at: Long) {
         finalSajdaDone = false
         endedAt = at
+        paceChangedInPhase = false
         movedAt = -1
         peakedAt = -1
         peaks.clear()
@@ -194,23 +213,28 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     val finished get() = completed >= target
     private var finalSajdaDone = false
     val finalSajdaActive get() = finished && !finalSajdaDone
-    private fun duration(interval: FirstInterval) = first[interval] ?: interval.defaultMs
-    private fun secondSajda() = (duration(FirstInterval.SecondProstration) +
-        ((postureTimes[LearnedPosture.Sajda] ?: duration(FirstInterval.FirstProstration)) -
-            duration(FirstInterval.FirstProstration))).coerceAtLeast(500)
-    private fun window(): TimingWindow {
+    private fun baseDuration(interval: FirstInterval) = first[interval] ?: interval.defaultMs
+    private fun duration(interval: FirstInterval) = scaled(baseDuration(interval))
+    private fun baseSecondSajda() = (baseDuration(FirstInterval.SecondProstration) +
+        ((postureTimes[LearnedPosture.Sajda] ?: baseDuration(FirstInterval.FirstProstration)) -
+            baseDuration(FirstInterval.FirstProstration))).coerceAtLeast(500)
+    private fun secondSajda() = scaled(baseSecondSajda())
+    private fun window(): TimingWindow = baseWindow().let {
+        TimingWindow(scaled(it.mean), scaled(it.min), scaled(it.max))
+    }
+    private fun baseWindow(): TimingWindow {
         val prior = PrayerTiming.measured(phase, completed, first)
             ?: PrayerTiming.window(phase, completed, target, timingProfile)
         val center = when (phase) {
             0 -> if (completed > 0 && completed != 2) {
-                val stand = if (completed == 1) duration(FirstInterval.Stand) else 0L
-                secondSajda() + stand
+                val stand = if (completed == 1) baseDuration(FirstInterval.Stand) else 0L
+                baseSecondSajda() + stand
             } else null
             2 -> postureTimes[LearnedPosture.Bow]
             4 -> postureTimes[LearnedPosture.Sajda]
             else -> null
         } ?: return prior
-        val min = if (phase == 0 && completed == 1) secondSajda() * 65 / 100 else center * 72 / 100
+        val min = if (phase == 0 && completed == 1) baseSecondSajda() * 65 / 100 else center * 72 / 100
         return TimingWindow(center, min.coerceAtLeast(450), center + maxOf(1500L, center / 2))
     }
 
@@ -219,27 +243,35 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val hamd = maxOf(endedAt, hamdStarted) + duration(FirstInterval.Hamd)
         return ((surahStarted.takeIf { it >= 0 } ?: hamd) +
             duration(if (completed == 0) FirstInterval.Tawhid else FirstInterval.SecondSurah))
-            .coerceAtMost(endedAt + window.mean + 25_000L)
+            .coerceAtMost(endedAt + window.mean + scaled(25_000L))
     }
 
     private fun fallbackDeadline(window: TimingWindow): Long {
         val extra = when {
             phase == 1 && completed == 1 -> 18_000L
-            phase == 1 -> (window.mean / 6).coerceIn(4500L, 6500L)
+            phase == 1 -> (baseWindow().mean / 6).coerceIn(4500L, 6500L)
             phase == 0 && completed == 0 -> 2800L
             phase == 0 && completed == 1 -> 3200L
-            else -> (window.mean / 3).coerceIn(2000L, 3500L)
+            else -> (baseWindow().mean / 3).coerceIn(2000L, 3500L)
         }
         val normalEnd = readingEnd(window)
-        val limit = maxOf(endedAt + window.min + 750, normalEnd + extra) +
+        val slowReading = if (automaticSpeed && speed in 85..110 && phase == 1 && completed == 0 &&
+            past.lastOrNull()?.cueAt != null) (7000L * speed / 100).coerceAtMost(window.mean / 5) else 0L
+        val limit = maxOf(endedAt + window.min + scaled(750), normalEnd + scaled(extra) + slowReading) +
             if (future.isEmpty()) 0L else 6500L
-        return maxOf(limit, protectUntil.coerceAtMost(limit + 2600L))
+        return maxOf(limit, protectUntil.coerceAtMost(limit + scaled(2600L)))
     }
 
     private fun transitionStart(window: TimingWindow): Long {
         if (finalSajdaActive) return endedAt + secondSajda() * 3 / 5
         if (phase == 0 && completed > 0) return endedAt + secondSajda() * 3 / 5
         return endedAt + ((readingEnd(window) - endedAt) * 3 / 5).coerceAtLeast(450)
+    }
+
+    private fun namedTransitionStart(window: TimingWindow): Long {
+        val regular = transitionStart(window)
+        return if (automaticSpeed && future.isEmpty()) endedAt + (regular - endedAt) * speed / 200
+            else regular
     }
 
     fun clock(at: Long): PrayerClock? = clockForPhase(at)?.let { clock ->
@@ -267,7 +299,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             if (at < surahStart) return PrayerClock("حمد", hamdStart, surahStart, upcoming =
                 listOf("سوره", if (completed == 1) "قنوت" else "رکوع"))
             if (completed == 1 && at >= end) {
-                return PrayerClock("قنوت احتمالی", end, end + 12_000L, deadline, following)
+                return PrayerClock("قنوت احتمالی", end, end + scaled(12_000L), deadline, following)
             }
             return PrayerClock("سوره", surahStart, end, deadline,
                 if (completed == 1) listOf("قنوت", "رکوع") else following)
@@ -277,7 +309,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             if (at < sajdaEnd) return PrayerClock("سجدهٔ دوم", endedAt, sajdaEnd, upcoming =
                 (listOf(if (completed == 2) "تشهد" else "برخاستن") + following).take(2))
             return PrayerClock(if (completed == 2) "تشهد و برخاستن" else "تا قیام رکعت دوم",
-                sajdaEnd, maxOf(sajdaEnd + 500, end), deadline, following)
+                sajdaEnd, maxOf(sajdaEnd + scaled(500), end), deadline, following)
         }
         val title = when (phase) {
             0 -> if (completed == 0) "شروع نماز" else "سجدهٔ دوم"
@@ -292,15 +324,15 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun finalSajdaClock(): PrayerClock {
         val normal = secondSajda()
-        val limit = endedAt + normal + (normal / 2).coerceIn(4200L, 6500L)
+        val limit = endedAt + normal + scaled((baseSecondSajda() / 2).coerceIn(4200L, 6500L))
         return PrayerClock("سجدهٔ پایانی", endedAt, endedAt + normal,
-            maxOf(limit, protectUntil.coerceAtMost(limit + 2600L)), listOf("تشهد و سلام"))
+            maxOf(limit, protectUntil.coerceAtMost(limit + scaled(2600L))), listOf("تشهد و سلام"))
     }
 
     fun endFinalSajda(at: Long): String? {
         if (!finalSajdaActive) return null
         val clock = finalSajdaClock()
-        val takbir = word == PrayerWord.Takbir && at - wordAt in 0..2400 && wordAt >= transitionStart(window())
+        val takbir = word == PrayerWord.Takbir && at - wordAt in 0..2400 && wordAt >= namedTransitionStart(window())
         val silence = at - closeCueAt in 0..850 && closeCueAt >= transitionStart(window()) && at >= protectUntil
         val result = when {
             takbir -> "تکبیر"
@@ -315,7 +347,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     fun measuredPartAt(at: Long): FirstInterval? = when {
         first.isEmpty() || finished -> null
         phase == 1 && completed in 0..1 ->
-            if (surahStarted < 0 && at - maxOf(endedAt, hamdStarted) < first.getValue(FirstInterval.Hamd)) FirstInterval.Hamd
+            if (surahStarted < 0 && at - maxOf(endedAt, hamdStarted) < duration(FirstInterval.Hamd)) FirstInterval.Hamd
             else if (completed == 0) FirstInterval.Tawhid else FirstInterval.SecondSurah
         phase == 0 && completed == 1 ->
             if (at - endedAt < secondSajda()) FirstInterval.SecondProstration
@@ -349,7 +381,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val dwell = at - endedAt
         if (at < fallbackDeadline(window)) return null
         val guess = Guess(at, phase, stages[phase], 0f, 0f, 0f, window.weight(dwell),
-            false, false, dwell = dwell, timed = true)
+            false, false, dwell = dwell, timed = true, pace = speed)
         diagnostic = ""
         future.clear()
         commit(Step(guess, null))
@@ -414,12 +446,13 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         val salawatEnded = lastSalawat >= endedAt && now - protectUntil in 0..1100
         val earlyGate = transitionStart(window)
-        val freshForPhase = wordAt >= earlyGate - 350
+        val namedGate = namedTransitionStart(window)
+        val freshForPhase = wordAt >= namedGate - 230
         val contextWord = heard == PrayerWord.Rise && phase == 2 ||
             (heard == PrayerWord.Rising || heard == PrayerWord.Recitation) && phase == 0 && completed > 0
         val explicit = opening && (heard == PrayerWord.Takbir || lexicalStart) ||
             recovered || contextWord && freshForPhase
-        if (explicit && (opening || now >= earlyGate) && future.isEmpty()) {
+        if (explicit && (opening || recovered && now >= earlyGate || contextWord && now >= namedGate) && future.isEmpty()) {
             val label = when {
                 recovered && triple -> "سه سبحان‌الله · تأیید دیرهنگام"
                 recovered -> "${heard?.title} · تأیید دیرهنگام"
@@ -428,9 +461,10 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             }
             val eventAt = if (opening) wordAt.coerceIn(endedAt, now) else now
             val guess = Guess(eventAt, phase, stages[phase], .86f, movement, .88f, timing,
-                triple, pocket, words = "$label · $wordSource", dwell = eventAt - endedAt)
+                triple, pocket, words = "$label · $wordSource", dwell = eventAt - endedAt, pace = speed)
             diagnostic = ""
-            commit(Step(guess, vector.takeIf { movement >= .34f }))
+            commit(Step(guess, vector.takeIf { movement >= .34f },
+                wordAt.takeIf { !recovered && it >= endedAt }))
             return guess
         }
         val freshTakbir = heard == PrayerWord.Takbir && freshForPhase
@@ -444,18 +478,18 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             (closeSajda || movement >= .32f || heard == PrayerWord.Takbir ||
                 quietAfterSalawat && dwell >= window.mean * 9 / 10)) {
             val guess = Guess(now, phase, stages[phase], .78f, movement, voice, timing,
-                false, pocket, words = "مکث پس از صلوات", dwell = dwell)
+                false, pocket, words = "مکث پس از صلوات", dwell = dwell, pace = speed)
             diagnostic = ""
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
         }
         val lexical = closeSajda || freshTakbir || contextWord && freshForPhase
-        if (freshTakbir && now >= earlyGate && future.isEmpty() && !opening &&
+        if (freshTakbir && now >= namedGate && future.isEmpty() && !opening &&
             (floor && !moving || movement >= .20f || stable && now - wordAt >= 420)) {
             val guess = Guess(now, phase, stages[phase], .80f, movement, .87f, timing,
-                false, pocket, words = "${PrayerWord.Takbir.title} · $wordSource", dwell = dwell)
+                false, pocket, words = "${PrayerWord.Takbir.title} · $wordSource", dwell = dwell, pace = speed)
             diagnostic = ""
-            commit(Step(guess, vector.takeIf { movement >= .34f }))
+            commit(Step(guess, vector.takeIf { movement >= .34f }, wordAt))
             return guess
         }
         val postureWords = heard in setOf(PrayerWord.Recitation, PrayerWord.Bow, PrayerWord.Prostration, PrayerWord.Tasbih, PrayerWord.TasbihSequence)
@@ -523,7 +557,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                 movement >= .29f -> "تغییر زاویه و سکون"
                 voice > 0f -> "پالس گفتار"
                 else -> "پایداری حسگر حرکت"
-            }, dwell = dwell)
+            }, dwell = dwell, pace = speed)
         future.clear()
         commit(Step(accepted, vector))
         return accepted

@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.PlaybackParams
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -191,15 +192,15 @@ internal class RoutedCueOutput(
         runCatching { playing?.setVolume(0f) }
     }
 
-    fun play(clip: ShortArray, onResult: (Boolean) -> Unit) {
+    fun play(clip: ShortArray, speed: Float = 1f, onResult: (Boolean) -> Unit) {
         val ticket = ++generation
         thread(name = "bluetooth-cue") {
-            val ok = runCatching { stream(clip, ticket) }.getOrDefault(false)
+            val ok = runCatching { stream(clip, ticket, speed) }.getOrDefault(false)
             onResult(ok)
         }
     }
 
-    private fun stream(clip: ShortArray, ticket: Int): Boolean {
+    private fun stream(clip: ShortArray, ticket: Int, speed: Float): Boolean {
         val device = candidates().firstOrNull { it.id == deviceId } ?: return false
         val output = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -207,7 +208,7 @@ internal class RoutedCueOutput(
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(maxOf(1280, AudioTrack.getMinBufferSize(rate,
-                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)))
+                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * if (speed > 1f) 3 else 1))
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         fun routed() = generation == ticket && output.routedDevice?.id == deviceId
         fun available() = candidates().any { it.id == deviceId }
@@ -219,6 +220,7 @@ internal class RoutedCueOutput(
             output.addOnRoutingChangedListener(routing, Handler(Looper.getMainLooper()))
             if (!output.setPreferredDevice(device)) return false
             output.setVolume(0f)
+            if (speed > 1f) output.playbackParams = PlaybackParams().allowDefaults().setSpeed(speed).setPitch(1f)
             output.play()
             val silence = ShortArray(frameSize)
             repeat(20) {

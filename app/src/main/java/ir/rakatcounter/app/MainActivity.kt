@@ -133,6 +133,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var revision by mutableIntStateOf(0)
     private var canUndo by mutableStateOf(false)
     private var canRedo by mutableStateOf(false)
+    private var paceSetting by mutableStateOf(PaceSetting())
+    private var detectedPace by mutableIntStateOf(100)
+    private var showPace by mutableStateOf(false)
     private var prayerClock by mutableStateOf<PrayerClock?>(null)
     private var waitingForTrigger by mutableStateOf(false)
     private var extensionEvidence by mutableStateOf<String?>(null)
@@ -236,6 +239,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         takbirOnTiming = preferences.getBoolean("takbir-timed", true)
         autoFeedback = preferences.getBoolean("feedback-auto", false)
         autoPrayer = preferences.getBoolean("auto-prayer", false)
+        paceSetting = PaceSetting(preferences.getInt("prayer-pace", 100),
+            preferences.getBoolean("prayer-pace-auto", true)).bounded()
         runCatching { FeedbackOutbox.schedule(this) }
         if (autoPrayer) suggestion?.let { prayer = it }
         setContent {
@@ -250,6 +255,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         speechText = session.speechText
                         diagnostic = session.diagnostic
                         prayerClock = session.clock
+                        detectedPace = session.speed
                         extensionEvidence = session.extension
                         transitionEvidence = session.transitionEvidence
                         waitingForTrigger = session.clock?.let {
@@ -386,7 +392,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             } else {
             PrayerSession.pending = SessionRequest(prayer, goal, pocket, explicitFloor, selected, device,
                 explicitFloor || detectPlacement || useVoice || selected != SessionMode.Silent,
-                detectPlacement, selectedCity, quietCalls, prayerZone)
+                detectPlacement, selectedCity, quietCalls, prayerZone, paceSetting)
             trace = null
             try {
                 startForegroundService(Intent(this, PrayerSession::class.java))
@@ -596,8 +602,54 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sound = "خاموش"
     }
 
+    private fun changePace(setting: PaceSetting) {
+        paceSetting = setting.bounded()
+        preferences.edit().putInt("prayer-pace", paceSetting.percent)
+            .putBoolean("prayer-pace-auto", paceSetting.automatic).apply()
+        if (active && !demo) {
+            startService(Intent(this, PrayerSession::class.java).setAction(PrayerSession.PACE)
+                .putExtra(PrayerSession.PACE_PERCENT, paceSetting.percent)
+                .putExtra(PrayerSession.PACE_AUTO, paceSetting.automatic))
+        }
+    }
+
+    @Composable
+    private fun PaceDialog() {
+        var speed by remember { mutableIntStateOf(if (active) detectedPace else paceSetting.percent) }
+        var automatic by remember { mutableStateOf(paceSetting.automatic) }
+        fun apply(setting: PaceSetting) {
+            changePace(setting)
+            showPace = false
+        }
+        AlertDialog(onDismissRequest = { showPace = false },
+            title = { Label("سرعت نماز", Cream, 20, true) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = automatic, onCheckedChange = { automatic = it })
+                        Label("تشخیص خودکار سرعت", Cream, 14)
+                    }
+                    Label(fa(paceText(speed)), Gold, 24, true)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Slider(value = speed.toFloat(), onValueChange = {
+                            speed = ((it.toInt() + 2) / 5) * 5
+                            automatic = false
+                        }, valueRange = 75f..200f, steps = 24)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { apply(PaceSetting(100, true)) }) { Label("خودکار از ۱×", Gold, 13) }
+                        TextButton(onClick = { apply(PaceSetting(200, false)) }) { Label("نماز سریع ۲×", Gold, 13) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { apply(PaceSetting(speed, automatic)) }) { Label("اعمال", Gold, 15, true) }
+            })
+    }
+
     @Composable
     private fun Screen() {
+        if (showPace) PaceDialog()
         val flash = remember { Animatable(0f) }
         LaunchedEffect(revision) {
             if (revision > 0 && active && !latestManual) {
@@ -811,6 +863,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { tab = 1 }) { Label("تایم‌لاین زنده", Gold, 14) }
+                TextButton(onClick = { showPace = true }) {
+                    Label("سرعت ${fa(paceText(detectedPace))}", Gold, 13)
+                }
                 TextButton(onClick = ::finishSession) { Label("پایان جلسه", Gold, 14) }
             }
             if (mode == SessionMode.Bluetooth) {
@@ -822,7 +877,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         PanelCard {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Label(if (active && demo) "تمرین دستی" else "نماز $prayer", Cream, 18, true)
-                Label(if (active && !demo) "● جلسهٔ فعال" else "● آماده", Mint, 12)
+                if (active) Label("● جلسهٔ فعال", Mint, 12)
+                else TextButton(onClick = { showPace = true }) {
+                    Label(if (paceSetting.automatic) "سرعت خودکار" else "سرعت ${fa(paceText(paceSetting.percent))}", Gold, 13)
+                }
             }
             Box(Modifier.fillMaxWidth().height(153.dp), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.size(144.dp)) {
