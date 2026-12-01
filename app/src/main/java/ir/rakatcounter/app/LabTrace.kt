@@ -86,6 +86,23 @@ internal class LabTrace(private val context: Context) {
             (base + (median - base) * (values.size.toDouble() / (values.size + 3))).toLong()
         }
 
+    fun postureProfile(floor: Boolean, preferred: Map<FirstInterval, Long>): Map<LearnedPosture, Long> {
+        val runs = files().mapNotNull(::read).filter { it.floor == floor }
+        return LearnedPosture.entries.mapNotNull { posture ->
+            val samples = runs.flatMap { run ->
+                run.guesses.zipWithNext().mapNotNull { (entry, exit) ->
+                    val valid = exit.stage == posture.exitStage && entry.stage == exit.stage - 1 &&
+                        !entry.manual && !entry.timed && !exit.manual && !exit.timed &&
+                        "تأیید دیرهنگام" !in entry.words &&
+                        run.votes[entry.elapsed.toString()] != -1 &&
+                        run.votes[exit.elapsed.toString()] == 1
+                    (run.id to exit.dwell).takeIf { valid }
+                }
+            }
+            posture.estimate(preferred.getValue(posture.interval), samples)?.let { posture to it }
+        }.toMap()
+    }
+
     fun export(run: LabRun): String = File(store, "${run.id}.json").readText()
 }
 

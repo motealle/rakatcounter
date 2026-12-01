@@ -45,6 +45,8 @@ def app_page(prefix, archive, stylesheet, home, footer):
         extra += "<p>در نسخهٔ ۰۸، زمان‌سنجی با دو لمس، تشخیص خودکار سطح ثابت و سکوت موقت تماس‌ها اضافه شده‌اند.</p>"
     if int(version) >= 9:
         extra += "<p>در نسخهٔ ۰۹، نمونهٔ شخصی ذکرها، گفتار محلی، لاگ رنگی و محاسبهٔ اوقات با موقعیت گوشی در دسترس‌اند. گذارهای بدون قرینه با هشدار مشخص می‌شوند.</p>"
+    if int(version) >= 10:
+        extra += "<p>در نسخهٔ ۱۰، زمان‌سنج دایره‌ای وضعیت‌ها، مکث متناسب با موضع و بررسی به‌روزرسانی از داخل برنامه در دسترس‌اند.</p>"
     latest = int(version) >= 4
     lead = ("در جیب یا روی زمین، بدون کالیبراسیون دستی شروع کنید و شواهد هر تشخیص را در تایم‌لاین ببینید."
         if latest else "رکعت‌های نماز را با کالیبره‌کردن حرکت گوشی بشمارید و پیش از استفاده، نتیجه را در یک جلسهٔ تمرین بررسی کنید.")
@@ -175,6 +177,13 @@ try:
         replace(ftp, "sahel.woff2", snapshot["sahel.woff2"])
         replace(ftp, "index.html", app_page(f"t/{version}/", "t/", "rakatcounter.css", "./",
             '<a href="ftp-test.html">صفحهٔ تست FTP</a>'))
+        if int(version) >= 10:
+            manifest = json.dumps({"snapshot": version, "versionName": version_name,
+                "versionCode": int(version) + 1, "sha256": digest}).encode()
+            replace(ftp, "update.json", manifest)
+            with urlopen(f"https://rc.motealle.ir/update.json?v={version}", timeout=20) as response:
+                if response.read(4096) != manifest:
+                    raise RuntimeError("The public update manifest differs")
         print(f"Verified index.html, t/index.html and immutable t/{version}/{apk}")
         ftp.quit()
 except Exception as error:

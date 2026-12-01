@@ -59,3 +59,42 @@ internal object PrayerTiming {
         return prior.adjusted(learned[key])
     }
 }
+
+internal data class PrayerClock(
+    val title: String, val start: Long, val normalEnd: Long, val deadline: Long? = null,
+    val upcoming: List<String> = emptyList()
+) {
+    fun absolute(origin: Long) = copy(start = origin + start, normalEnd = origin + normalEnd,
+        deadline = deadline?.plus(origin))
+}
+
+internal enum class LearnedPosture(val title: String, val exitStage: Int, val interval: FirstInterval) {
+    Bow("رکوع", 2, FirstInterval.Bow),
+    Sajda("سجده", 4, FirstInterval.FirstProstration);
+
+    fun estimate(base: Long, samples: List<Pair<String, Long>>): Long? {
+        val plausible = samples.filter { (_, ms) -> ms in (base / 2)..(base * 2) }
+        if (plausible.isEmpty()) return null
+        val clusters = plausible.map { (_, anchor) ->
+            plausible.filter { (_, ms) -> abs(ms - anchor) <= maxOf(800, anchor / 4) }
+        }
+        val consistent = clusters.maxWith(compareBy<List<Pair<String, Long>>> {
+            it.map { (session, _) -> session }.distinct().size
+        }.thenBy { it.size }.thenBy { -abs(median(it.map { pair -> pair.second }) - base) })
+        if (plausible.size > 1 && consistent.size * 2 <= plausible.size) return null
+        val runs = consistent.map { it.first }.distinct().size
+        val observed = median(consistent.groupBy({ it.first }, { it.second }).values.map(::median))
+        val strength = when {
+            runs >= 3 -> .80
+            runs == 2 -> .60
+            consistent.size >= 2 -> .40
+            else -> .25
+        }
+        return (base + (observed - base) * strength).toLong()
+    }
+
+    private fun median(values: List<Long>): Long {
+        val sorted = values.sorted()
+        return (sorted[sorted.lastIndex / 2] + sorted[sorted.size / 2]) / 2
+    }
+}

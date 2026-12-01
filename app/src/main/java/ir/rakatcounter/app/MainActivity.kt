@@ -33,6 +33,10 @@ import java.util.Locale
 import androidx.compose.foundation.Image
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
@@ -133,9 +137,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var revision by mutableIntStateOf(0)
     private var canUndo by mutableStateOf(false)
     private var canRedo by mutableStateOf(false)
-    private var timingReady by mutableStateOf(false)
-    private var timingPart by mutableStateOf<FirstInterval?>(null)
-    private var estimateLeft by mutableStateOf(0L)
+    private var prayerClock by mutableStateOf<PrayerClock?>(null)
+    private var waitingForTrigger by mutableStateOf(false)
     private var sessionRatingId by mutableStateOf<String?>(null)
     private var sessionTakbir by mutableStateOf(false)
     private var diagnostic by mutableStateOf("")
@@ -143,6 +146,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var voiceMode by mutableStateOf(VoiceMode.Samples)
     private var recordingWord by mutableStateOf<PrayerWord?>(null)
     private var sampleRevision by mutableIntStateOf(0)
+    private val updater by lazy { AppUpdate(applicationContext) }
+    private var updateStatus by mutableStateOf("")
+    private var updateBusy by mutableStateOf(false)
+    private var availableUpdate by mutableStateOf<AvailableUpdate?>(null)
+    private var downloadedUpdate by mutableStateOf<java.io.File?>(null)
+    private val updatePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        downloadedUpdate?.let { if (packageManager.canRequestPackageInstalls()) installUpdate(it) }
+    }
     private var gpsCity by mutableStateOf<PrayerCity?>(null)
     private var locating by mutableStateOf(false)
     private var locationNote by mutableStateOf("")
@@ -239,9 +250,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         canRedo = session.canRedo
                         speechText = session.speechText
                         diagnostic = session.diagnostic
-                        timingReady = session.threshold
-                        timingPart = session.recitation
-                        estimateLeft = session.estimateLeft
+                        prayerClock = session.clock
+                        waitingForTrigger = session.clock?.let {
+                            it.deadline != null && SystemClock.elapsedRealtime() >= it.normalEnd
+                        } == true
                         if (!session.active && session.feedbackId != null &&
                             session.feedbackId != preferences.getString("last-rated-run", null)) {
                             sessionRatingId = session.feedbackId
@@ -257,8 +269,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         position = session.position
                         expected = session.expected
                         status = session.output
-                        log.clear()
-                        log.addAll(session.history)
+                        if (log != session.history) {
+                            log.clear()
+                            log.addAll(session.history)
+                        }
                     }
                 }
             }
@@ -585,7 +599,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun Screen() {
         val flash = remember { Animatable(0f) }
         LaunchedEffect(revision) {
-            if (revision > 0 && active && !latestManual && !latestTimed) {
+            if (revision > 0 && active && !latestManual) {
                 flash.snapTo(.44f)
                 flash.animateTo(0f, tween(610))
             }
@@ -605,8 +619,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         BackHandler(tab != 0 && !active) { if (microphone) stopMicrophone(); tab = 0 }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            if (active && timingReady) listOf(Color(0xFF6D5310), Color(0xFF2D260D), Ink)
-            else listOf(Color(0xFF172A25), Ink, Ink)))) {
+            listOf(Color(0xFF172A25), Ink, Ink)))) {
+            if (active && waitingForTrigger) WaitingGlow()
             if (flash.value > 0f) {
                 val color = Color(0xFFFF901F)
                 Box(Modifier.fillMaxSize().zIndex(1f).background(
@@ -661,12 +675,69 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
+    private fun WaitingGlow() {
+        val transition = rememberInfiniteTransition(label = "waiting")
+        val opacity = transition.animateFloat(.25f, .62f,
+            infiniteRepeatable(tween(740), RepeatMode.Reverse), label = "waiting glow")
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF987021).copy(alpha = opacity.value),
+                Color(0xFF624A19).copy(alpha = opacity.value * .44f), Color.Transparent)))
+        }
+    }
+
+    @Composable
+    private fun PrayerPie(clock: PrayerClock, icon: Int, modifier: Modifier) {
+        var now by remember(clock) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(clock) {
+            while (now < clock.normalEnd) {
+                delay(65)
+                now = SystemClock.elapsedRealtime()
+            }
+        }
+        val span = (clock.normalEnd - clock.start).coerceAtLeast(1)
+        val progress = ((now - clock.start).toFloat() / span).coerceIn(0f, 1f)
+        val waiting = clock.deadline != null && progress >= 1f
+        val color = if (waiting) Color(0xFFFFD35C) else Mint
+        Column(Modifier.width(110.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(modifier, contentAlignment = Alignment.Center) {
+                Canvas(Modifier.matchParentSize().semantics { contentDescription = "زمان‌سنج موضع" }) {
+                    val inset = 4.dp.toPx()
+                    val edge = size.width - 2 * inset
+                    drawCircle(Line, radius = edge / 2)
+                    if (progress > 0f) drawArc(color.copy(alpha = .33f), -90f, 360f * progress,
+                        true, Offset(inset, inset), Size(edge, edge))
+                    drawArc(color, -90f, 360f * progress, false,
+                        Offset(inset, inset), Size(edge, edge), style = Stroke(2.dp.toPx()))
+                }
+                Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(58.dp))
+            }
+            Label(clock.title, color, 12, true, align = TextAlign.Center)
+        }
+    }
+
+    @Composable
+    private fun UpcomingPrayerTimers(clock: PrayerClock) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (title in clock.upcoming) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Canvas(Modifier.size(15.dp)) {
+                        drawCircle(Line)
+                        drawCircle(Muted.copy(alpha = .45f), radius = size.minDimension / 2 - 1.dp.toPx(),
+                            style = Stroke(1.dp.toPx()))
+                    }
+                    Label(title, Muted, 11)
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun Counter() {
         if (active && !demo) {
             PanelCard {
                 val icon = when (stage) {
                     1 -> R.drawable.pose_ruku
-                    3, 5 -> R.drawable.pose_sajda
+                    3, 5 -> if (position == "تشهد و سلام") R.drawable.pose_quud else R.drawable.pose_sajda
                     4 -> R.drawable.pose_quud
                     else -> R.drawable.pose_qiyam
                 }
@@ -676,18 +747,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label(position, Cream, 29, true)
                         Label("${fa(completed)} از ${fa(goal)} رکعت · $prayer", Gold, 17, true)
                     }
-                    Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
+                    val clock = prayerClock
+                    if (clock != null) PrayerPie(clock, icon, Modifier.size(88.dp))
+                    else Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
-                Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 15)
+                prayerClock?.let { UpcomingPrayerTimers(it) }
+                if (waitingForTrigger) Label("زمان معمول تمام شد · منتظر قرینه", Color(0xFFFFD35C), 13, true)
+                else Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 14)
                 if (latestTimed) Label("برآورد زمانی · بدون تأیید حسگر", Gold, 13, true)
                 if (placementHint.isNotBlank()) Label(placementHint, Mint, 13)
                 if (callsQuiet) Label("زنگ و لرزش تماس بی‌صداست", Mint, 13)
                 else if (quietCalls) Label("سکوت تماس اعمال نشده است.", Gold, 13)
-                timingPart?.let { part -> Label("راهنمای زمان · ${part.title}", Gold, 14) }
-                if (completed < goal) {
-                    if (timingReady) Label("آستانه رسیده · منتظر قرینهٔ حسگر", Color(0xFFFFD35C), 14, true)
-                    else if (estimateLeft > 0) Label("تا زمان معمول · ${fa(estimateLeft.toString())} ثانیه", Muted, 13)
-                }
                 if (diagnostic.isNotBlank() && completed < goal) Label(diagnostic, Muted, 12)
                 if (voiceMode.transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -893,6 +963,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 if (guess.timed) Label("برآورد زمانی · بدون تأیید حسگر", Color(0xFFFFAA54), 12)
                 if (guess.words.isNotBlank()) Label("قرینهٔ واژگانی · ${guess.words}", Mint, 12)
                 if (guess.dwell > 0) Label("مکث ${fa((guess.dwell / 1000.0).toString().take(5))} ثانیه", Muted, 12)
+                if (guess.stage in listOf(2, 4) && !guess.timed && !guess.manual) {
+                    val title = if (guess.stage == 2) "رکوع" else "سجده"
+                    Label("تأیید این گذار، مدت $title قبلی را به نمونه‌های زمان‌بندی اضافه می‌کند.", Muted, 11)
+                }
                 if (!active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1 to "درست بود", -1 to "خطا بود").forEach { (vote, title) ->
                         FilterChip(selected = run.votes[guess.elapsed.toString()] == vote,
@@ -901,6 +975,72 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                 }
             }
+        }
+    }
+
+    private fun checkUpdate() {
+        updateBusy = true
+        updateStatus = "در حال بررسی نسخهٔ تازه…"
+        availableUpdate = null
+        downloadedUpdate = null
+        thread(name = "check-app-update") {
+            val result = runCatching { updater.latest() }
+            runOnUiThread {
+                updateBusy = false
+                result.onSuccess {
+                    availableUpdate = it
+                    updateStatus = if (it == null) "آخرین نسخه نصب است." else "نسخهٔ ${fa(it.snapshot)} آمادهٔ دانلود است."
+                }.onFailure { updateStatus = "بررسی نسخه ممکن نشد. اتصال اینترنت را بررسی کنید و دوباره بزنید." }
+            }
+        }
+    }
+
+    private fun installUpdate(file: java.io.File) {
+        if (PrayerSession.view.value.active || !file.isFile) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            updateStatus = "برای نصب، در صفحهٔ اندروید اجازهٔ نصب از رکعت‌شمار را بدهید."
+            runCatching {
+                updatePermission.launch(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:$packageName")))
+            }.onFailure { updateStatus = "تنظیم اجازهٔ نصب روی این گوشی باز نشد." }
+            return
+        }
+        runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.exports", file)
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            updateStatus = "برای ادامه، نصب نسخهٔ تازه را در اندروید تأیید کنید."
+        }.onFailure { updateStatus = "نصب‌کنندهٔ اندروید باز نشد." }
+    }
+
+    private fun getUpdate(update: AvailableUpdate) {
+        downloadedUpdate?.takeIf { it.isFile }?.let { installUpdate(it); return }
+        updateBusy = true
+        updateStatus = "در حال دریافت و بررسی فایل…"
+        thread(name = "download-app-update") {
+            val result = runCatching { updater.download(update) }
+            runOnUiThread {
+                updateBusy = false
+                result.onSuccess {
+                    downloadedUpdate = it
+                    updateStatus = "فایل بررسی و آمادهٔ نصب شد."
+                    if (!isFinishing && !isDestroyed && tab == 3 && !active) installUpdate(it)
+                }.onFailure { updateStatus = "دریافت یا تأیید فایل موفق نبود. دوباره تلاش کنید." }
+            }
+        }
+    }
+
+    @Composable
+    private fun UpdatePanel() {
+        PanelCard {
+            Label("به‌روزرسانی برنامه", Cream, 18, true)
+            Label("نسخهٔ نصب‌شده ${fa(getString(R.string.snapshot_number))}", Muted, 13)
+            OutlinedButton(onClick = ::checkUpdate, enabled = !updateBusy) { Label("بررسی نسخهٔ تازه", Gold, 14) }
+            availableUpdate?.let { update ->
+                Primary(if (downloadedUpdate == null) "دانلود و نصب نسخهٔ ${fa(update.snapshot)}" else "نصب به‌روزرسانی",
+                    enabled = !updateBusy) { getUpdate(update) }
+            }
+            if (updateStatus.isNotBlank()) Label(updateStatus, Mint, 13)
         }
     }
 
@@ -1106,6 +1246,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }) { Label(tone.label, Gold, 13) }
             }
         }
+        UpdatePanel()
         FeedbackPanel()
         if (notice.isNotBlank()) Label(notice, Gold, 14)
     }

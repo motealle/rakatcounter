@@ -17,7 +17,8 @@ internal val stages = listOf("قیام", "رکوع", "برخاستن از رکو
 internal class Fusion(private val floor: Boolean, private val target: Int,
     private val motionWeight: Float = 1f, private val voiceWeight: Float = 1f,
     private val timingProfile: Map<String, Long> = emptyMap(),
-    private val first: Map<FirstInterval, Long> = emptyMap(), private val wordsEnabled: Boolean = false) {
+    private val first: Map<FirstInterval, Long> = emptyMap(), private val wordsEnabled: Boolean = false,
+    private val postureTimes: Map<LearnedPosture, Long> = emptyMap()) {
     private val references = mutableMapOf<Int, Motion>()
     private var settled: Motion? = null
     private var quietAt = -1L
@@ -40,7 +41,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private val peaks = ArrayDeque<Pair<Long, Float>>()
     private var closeCueAt = -10000L
     fun nearSajdaEnd(at: Long) { closeCueAt = at }
-    val expectsSajdaEnd get() = !finished && (phase == 4 || phase == 0 && completed > 0)
+    val expectsSajdaEnd get() = finalSajdaActive || !finished && (phase == 4 || phase == 0 && completed > 0)
 
     private var wordAt = -10000L
     private var word: PrayerWord? = null
@@ -54,7 +55,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     val canUndo get() = past.isNotEmpty()
     val canRedo get() = future.isNotEmpty()
     fun speech(start: Long, end: Long, phrase: PrayerWord, source: String) {
-        if (finished || end < endedAt || end < wordAt - 700) return
+        if (finished && !finalSajdaActive || end < endedAt || end < wordAt - 700) return
         val at = maxOf(endedAt, start)
         val dwell = at - endedAt
         when (phrase) {
@@ -155,6 +156,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     }
 
     private fun reset(at: Long) {
+        finalSajdaDone = false
         endedAt = at
         movedAt = -1
         peakedAt = -1
@@ -176,22 +178,125 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     var completed = 0
         private set
     val finished get() = completed >= target
-    private fun window() = PrayerTiming.measured(phase, completed, first)
-        ?: PrayerTiming.window(phase, completed, target, timingProfile)
-    fun gateAt(): Long = endedAt + window().min
-    fun nearThreshold(at: Long): Boolean =
-        !finished && (phase != 0 || completed > 0) && at >= gateAt()
+    private var finalSajdaDone = false
+    val finalSajdaActive get() = finished && !finalSajdaDone
+    private fun duration(interval: FirstInterval) = first[interval] ?: interval.defaultMs
+    private fun secondSajda() = (duration(FirstInterval.SecondProstration) +
+        ((postureTimes[LearnedPosture.Sajda] ?: duration(FirstInterval.FirstProstration)) -
+            duration(FirstInterval.FirstProstration))).coerceAtLeast(500)
+    private fun window(): TimingWindow {
+        val prior = PrayerTiming.measured(phase, completed, first)
+            ?: PrayerTiming.window(phase, completed, target, timingProfile)
+        val center = when (phase) {
+            0 -> if (completed > 0 && completed != 2) {
+                val stand = if (completed == 1) duration(FirstInterval.Stand) else 0L
+                secondSajda() + stand
+            } else null
+            2 -> postureTimes[LearnedPosture.Bow]
+            4 -> postureTimes[LearnedPosture.Sajda]
+            else -> null
+        } ?: return prior
+        val min = if (phase == 0 && completed == 1) secondSajda() * 65 / 100 else center * 72 / 100
+        return TimingWindow(center, min.coerceAtLeast(450), center + maxOf(1500L, center / 2))
+    }
+
+    private fun readingEnd(window: TimingWindow): Long {
+        if (phase != 1 || completed !in 0..1) return endedAt + window.mean
+        val hamd = maxOf(endedAt, hamdStarted) + duration(FirstInterval.Hamd)
+        return ((surahStarted.takeIf { it >= 0 } ?: hamd) +
+            duration(if (completed == 0) FirstInterval.Tawhid else FirstInterval.SecondSurah))
+            .coerceAtMost(endedAt + window.mean + 25_000L)
+    }
+
+    private fun fallbackDeadline(window: TimingWindow): Long {
+        val extra = when {
+            phase == 0 && completed == 0 -> 4500L
+            phase == 1 && completed == 1 -> maxOf(30_000L, window.mean / 2)
+            phase == 1 -> maxOf(10_000L, window.mean / 4)
+            window.mean >= 16_000L -> maxOf(6500L, window.mean / 4)
+            else -> maxOf(3000L, window.mean * 3 / 4)
+        }
+        val normalEnd = readingEnd(window)
+        val limit = maxOf(endedAt + window.min + 2000, normalEnd + extra) +
+            if (future.isEmpty()) 0L else 20_000L
+        return maxOf(limit, protectUntil.coerceAtMost(limit + 6000L))
+    }
+
+    fun clock(at: Long): PrayerClock? {
+        if (finished) return if (finalSajdaActive) finalSajdaClock() else null
+        val window = window()
+        val end = readingEnd(window)
+        val deadline = fallbackDeadline(window)
+        val following = when (phase) {
+            0 -> listOf(if (completed < 2) "حمد" else "قیام", "رکوع")
+            1 -> listOf("رکوع", "قیام بعد از رکوع")
+            2 -> listOf("قیام بعد از رکوع", "سجدهٔ اول")
+            3 -> listOf("سجدهٔ اول", "نشستن")
+            4 -> listOf("نشستن", "سجدهٔ دوم")
+            else -> listOf(if (completed + 1 == target) "سجدهٔ پایانی" else "سجدهٔ دوم",
+                if (completed + 1 == target) "تشهد و سلام" else "قیام")
+        }
+        if (phase == 1 && completed in 0..1) {
+            val hamdStart = maxOf(endedAt, hamdStarted)
+            val surahStart = surahStarted.takeIf { it >= 0 } ?: (hamdStart + duration(FirstInterval.Hamd))
+            if (at < surahStart) return PrayerClock("حمد", hamdStart, surahStart, upcoming =
+                listOf("سوره", if (completed == 1) "قنوت" else "رکوع"))
+            if (completed == 1 && at >= end) {
+                return PrayerClock("قنوت احتمالی", end, end + 20_000L, deadline, following)
+            }
+            return PrayerClock("سوره", surahStart, end, deadline,
+                if (completed == 1) listOf("قنوت", "رکوع") else following)
+        }
+        if (phase == 0 && completed in 1..2) {
+            val sajdaEnd = endedAt + secondSajda()
+            if (at < sajdaEnd) return PrayerClock("سجدهٔ دوم", endedAt, sajdaEnd, upcoming =
+                (listOf(if (completed == 2) "تشهد" else "برخاستن") + following).take(2))
+            return PrayerClock(if (completed == 2) "تشهد و برخاستن" else "تا قیام رکعت دوم",
+                sajdaEnd, maxOf(sajdaEnd + 500, end), deadline, following)
+        }
+        val title = when (phase) {
+            0 -> if (completed == 0) "شروع نماز" else "سجدهٔ دوم"
+            1 -> "قرائت در قیام"
+            2 -> "رکوع"
+            3 -> "قیام بعد از رکوع"
+            4 -> "سجدهٔ اول"
+            else -> "نشستن بین دو سجده"
+        }
+        return PrayerClock(title, endedAt, end, deadline, following)
+    }
+
+    private fun finalSajdaClock(): PrayerClock {
+        val normal = secondSajda()
+        val limit = endedAt + normal + maxOf(6000L, normal * 5 / 4)
+        return PrayerClock("سجدهٔ پایانی", endedAt, endedAt + normal,
+            maxOf(limit, protectUntil.coerceAtMost(limit + 6000L)), listOf("تشهد و سلام"))
+    }
+
+    fun endFinalSajda(at: Long): String? {
+        if (!finalSajdaActive) return null
+        val clock = finalSajdaClock()
+        val takbir = word == PrayerWord.Takbir && at - wordAt in 0..2400 && wordAt >= clock.normalEnd
+        val silence = at - closeCueAt in 0..850 && closeCueAt >= clock.normalEnd && at >= protectUntil
+        val result = when {
+            takbir -> "تکبیر"
+            silence -> "سکوت پس از ذکر نزدیک"
+            at >= requireNotNull(clock.deadline) -> "گذار زمانی"
+            else -> return null
+        }
+        finalSajdaDone = true
+        return result
+    }
+
     fun measuredPartAt(at: Long): FirstInterval? = when {
         first.isEmpty() || finished -> null
         phase == 1 && completed in 0..1 ->
             if (surahStarted < 0 && at - maxOf(endedAt, hamdStarted) < first.getValue(FirstInterval.Hamd)) FirstInterval.Hamd
             else if (completed == 0) FirstInterval.Tawhid else FirstInterval.SecondSurah
         phase == 0 && completed == 1 ->
-            if (at - endedAt < first.getValue(FirstInterval.SecondProstration)) FirstInterval.SecondProstration
+            if (at - endedAt < secondSajda()) FirstInterval.SecondProstration
             else FirstInterval.Stand
         else -> null
     }
-    fun estimateLeft(at: Long) = (endedAt + window().mean - at).coerceAtLeast(0L)
 
     val expected get() = if (finished) "" else stages[phase]
 
@@ -205,26 +310,19 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     }
 
     fun possibleQunut(at: Long) = !finished && phase == 1 && completed == 1 &&
-        at - endedAt >= window().mean
+        at >= readingEnd(window())
 
-    fun recitationConfirmed(part: FirstInterval) =
-        if (part == FirstInterval.Hamd) hamdStarted >= 0 else surahStarted >= 0
+    fun recitationConfirmed(part: FirstInterval) = when (part) {
+        FirstInterval.Hamd -> hamdStarted >= 0
+        FirstInterval.Tawhid, FirstInterval.SecondSurah -> surahStarted >= 0
+        else -> false
+    }
 
     fun timedFallback(at: Long): Guess? {
         if (finished || at < heldUntil) return null
         val window = window()
         val dwell = at - endedAt
-        val extra = when {
-            phase == 0 && completed == 0 -> 4500L
-            phase == 1 && completed == 1 -> maxOf(30_000L, window.mean / 2)
-            window.mean >= 16_000L -> maxOf(6500L, window.mean / 4)
-            else -> maxOf(3000L, window.mean * 3 / 4)
-        }
-        val origin = if (phase == 1 && surahStarted >= 0)
-            maxOf(0L, surahStarted - endedAt - (first[FirstInterval.Hamd] ?: 26_060L)) else 0L
-        val limit = maxOf(window.min + 2000, window.mean + extra + origin.coerceAtMost(25_000L)) +
-            if (future.isEmpty()) 0L else 20_000L
-        if (dwell < limit || at < protectUntil && dwell < limit + 6000L) return null
+        if (at < fallbackDeadline(window)) return null
         val guess = Guess(at, phase, stages[phase], 0f, 0f, 0f, window.weight(dwell),
             false, false, dwell = dwell, timed = true)
         diagnostic = ""
