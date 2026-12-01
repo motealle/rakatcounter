@@ -10,7 +10,7 @@ internal enum class FirstInterval(val title: String, val defaultMs: Long) {
     FirstProstration("سجدهٔ اول", 7740),
     Sitting("نشستن میان دو سجده", 4760),
     SecondProstration("سجدهٔ دوم", 8420),
-    Stand("تا قیام رکعت دوم", 5200),
+    Stand("تا قیام رکعت دوم", 3800),
     SecondSurah("توحید در رکعت دوم", 13420);
 
     val key get() = "first-rakat-$name"

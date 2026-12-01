@@ -718,6 +718,31 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
+    private fun TriggerCountdown(clock: PrayerClock) {
+        val deadline = clock.deadline ?: return
+        var now by remember(clock) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(clock) {
+            while (now < deadline) {
+                delay(65)
+                now = SystemClock.elapsedRealtime()
+            }
+        }
+        val remaining = (deadline - now).coerceAtLeast(0)
+        val fraction = (remaining.toFloat() / (deadline - clock.normalEnd).coerceAtLeast(1)).coerceIn(0f, 1f)
+        val yellow = Color(0xFFFFD35C)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Canvas(Modifier.size(25.dp)) {
+                val inset = 2.dp.toPx()
+                val edge = size.width - 2 * inset
+                drawCircle(Line, radius = edge / 2)
+                if (fraction > 0f) drawArc(yellow, -90f, fraction * 360f, true,
+                    Offset(inset, inset), Size(edge, edge))
+            }
+            Label("انتظار قرینه · ${fa(((remaining + 999) / 1000).toInt())} ثانیه", yellow, 13, true)
+        }
+    }
+
+    @Composable
     private fun UpcomingPrayerTimers(clock: PrayerClock) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             for (title in clock.upcoming) {
@@ -754,7 +779,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     else Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
                 prayerClock?.let { UpcomingPrayerTimers(it) }
-                if (waitingForTrigger) Label("زمان معمول تمام شد · منتظر قرینه", Color(0xFFFFD35C), 13, true)
+                if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
                 else Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 14)
                 if (latestTimed) Label("برآورد زمانی · بدون تأیید حسگر", Gold, 13, true)
                 if (placementHint.isNotBlank()) Label(placementHint, Mint, 13)

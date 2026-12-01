@@ -67,6 +67,7 @@ class PrayerSession : Service(), SensorEventListener {
         const val MUTE = "ir.rakatcounter.app.MUTE"
         private const val channel = "prayer-session"
         private const val notificationId = 71
+        private const val closingDuration = 25_000L
         private val state = MutableStateFlow(SessionView())
         internal val view = state.asStateFlow()
         internal var pending: SessionRequest? = null
@@ -192,10 +193,10 @@ class PrayerSession : Service(), SensorEventListener {
                 val estimated = reason == "گذار زمانی"
                 log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else "detected")
                 playLocalCue(Melody.Rise, now, estimated)
-                closingClock = PrayerClock("تشهد و سلام", now, now + 45_000)
+                closingClock = PrayerClock("تشهد و سلام", now, now + closingDuration)
                 state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock)
                 handler.removeCallbacks(finishGrace)
-                handler.postDelayed(finishGrace, 45_000)
+                handler.postDelayed(finishGrace, closingDuration)
                 notifyStatus()
             }
             val guess = tracker.update(sample, vector) ?: tracker.timedFallback(elapsed)
@@ -284,7 +285,7 @@ class PrayerSession : Service(), SensorEventListener {
         }
         state.value = SessionView(active = true, prayer = session.prayer, position = "جلسه آماده است",
             expected = stages[0], mode = session.mode, microphone = useMic,
-            clock = PrayerClock("شروع نماز", startedAt, startedAt + 4200, startedAt + 8700, listOf("حمد", "سوره")),
+            clock = PrayerClock("شروع نماز", startedAt, startedAt + 4200, startedAt + 7000, listOf("حمد", "سوره")),
             output = if (session.mode == SessionMode.Bluetooth) "بلوتوث مسلح" else session.mode.label,
             placementHint = if (session.autoPlacement) "در حال تشخیص قرارگیری" else "")
         log("شروع جلسه · ${session.prayer} · ${session.target} رکعت", "start")

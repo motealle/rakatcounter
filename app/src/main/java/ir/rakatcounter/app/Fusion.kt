@@ -210,16 +210,16 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun fallbackDeadline(window: TimingWindow): Long {
         val extra = when {
-            phase == 0 && completed in 0..1 -> 4500L
-            phase == 1 && completed == 1 -> maxOf(30_000L, window.mean / 2)
-            phase == 1 -> maxOf(10_000L, window.mean / 4)
-            window.mean >= 16_000L -> maxOf(6500L, window.mean / 4)
-            else -> maxOf(3000L, window.mean * 3 / 4)
+            phase == 1 && completed == 1 -> 18_000L
+            phase == 1 -> (window.mean / 6).coerceIn(4500L, 6500L)
+            phase == 0 && completed == 0 -> 2800L
+            phase == 0 && completed == 1 -> 3200L
+            else -> (window.mean / 3).coerceIn(2000L, 3500L)
         }
         val normalEnd = readingEnd(window)
-        val limit = maxOf(endedAt + window.min + 2000, normalEnd + extra) +
-            if (future.isEmpty()) 0L else 20_000L
-        return maxOf(limit, protectUntil.coerceAtMost(limit + 6000L))
+        val limit = maxOf(endedAt + window.min + 750, normalEnd + extra) +
+            if (future.isEmpty()) 0L else 6500L
+        return maxOf(limit, protectUntil.coerceAtMost(limit + 2600L))
     }
 
     fun clock(at: Long): PrayerClock? {
@@ -242,7 +242,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             if (at < surahStart) return PrayerClock("حمد", hamdStart, surahStart, upcoming =
                 listOf("سوره", if (completed == 1) "قنوت" else "رکوع"))
             if (completed == 1 && at >= end) {
-                return PrayerClock("قنوت احتمالی", end, end + 20_000L, deadline, following)
+                return PrayerClock("قنوت احتمالی", end, end + 12_000L, deadline, following)
             }
             return PrayerClock("سوره", surahStart, end, deadline,
                 if (completed == 1) listOf("قنوت", "رکوع") else following)
@@ -267,9 +267,9 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun finalSajdaClock(): PrayerClock {
         val normal = secondSajda()
-        val limit = endedAt + normal + maxOf(6000L, normal * 5 / 4)
+        val limit = endedAt + normal + (normal / 2).coerceIn(4200L, 6500L)
         return PrayerClock("سجدهٔ پایانی", endedAt, endedAt + normal,
-            maxOf(limit, protectUntil.coerceAtMost(limit + 6000L)), listOf("تشهد و سلام"))
+            maxOf(limit, protectUntil.coerceAtMost(limit + 2600L)), listOf("تشهد و سلام"))
     }
 
     fun endFinalSajda(at: Long): String? {
