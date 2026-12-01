@@ -13,17 +13,36 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import kotlin.concurrent.thread
 
-internal class LocalSpeech(private val context: Context, private val result: (String) -> Unit) {
+internal class LocalSpeech(private val context: Context, private val result: (Utterance, String) -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var input: ParcelFileDescriptor? = null
     private var writer: ParcelFileDescriptor? = null
-    private val timeout = Runnable { release() }
+    private val timeout = Runnable { advance() }
 
-    fun send(pcm: ByteArray) {
+    private val pending = ArrayDeque<Utterance>()
+    private var running = false
+
+    fun send(utterance: Utterance) {
+        if (running) {
+            if (pending.size >= 3) pending.removeFirst()
+            pending.addLast(utterance)
+            return
+        }
+        begin(utterance)
+    }
+
+    private fun advance() {
+        clear()
+        pending.removeFirstOrNull()?.let(::begin)
+    }
+
+    private fun begin(utterance: Utterance) {
+        val pcm = utterance.pcm
         if (Build.VERSION.SDK_INT < 33 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ||
             recognizer != null) return
         try {
+            running = true
             val pipes = ParcelFileDescriptor.createPipe()
             input = pipes[0]
             writer = pipes[1]
@@ -36,11 +55,11 @@ internal class LocalSpeech(private val context: Context, private val result: (St
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
-                override fun onError(error: Int) { if (recognizer === engine) release() }
+                override fun onError(error: Int) { if (recognizer === engine) advance() }
                 override fun onResults(bundle: Bundle?) {
                     if (recognizer !== engine) return
-                    bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(result)
-                    release()
+                    bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { result(utterance, it) }
+                    advance()
                 }
                 override fun onPartialResults(partialResults: Bundle?) = Unit
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -58,11 +77,17 @@ internal class LocalSpeech(private val context: Context, private val result: (St
                 runCatching { ParcelFileDescriptor.AutoCloseOutputStream(stream).use { it.write(pcm) } }
             }
         } catch (_: Exception) {
-            release()
+            advance()
         }
     }
 
     fun release() {
+        pending.clear()
+        clear()
+    }
+
+    private fun clear() {
+        running = false
         handler.removeCallbacks(timeout)
         val old = recognizer
         recognizer = null

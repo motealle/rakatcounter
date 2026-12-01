@@ -18,28 +18,36 @@ import kotlin.concurrent.thread
 import kotlin.math.*
 
 internal enum class Cue(val label: String) {
-    Takbir("الله‌اکبر"), Rise("سمع الله لمن حمده")
+    Takbir("تکبیر عمومی"), Rise("سمع الله لمن حمده"),
+    Bow("تکبیر پیش از رکوع"), Sajda("تکبیر پیش از سجده"),
+    Sit("تکبیر هنگام نشستن"), Stand("بحول الله و قوته اقوم و اقعد");
+
+    companion object { val required = listOf(Takbir, Rise) }
 }
 
 internal class CueClips(context: Context) {
     private val directory = context.filesDir
-    private fun file(cue: Cue) = File(directory, "cue-${cue.name}.pcm")
-    fun ready() = Cue.entries.all { file(it).exists() }
+    private fun file(name: String) = File(directory, "$name.pcm")
+    fun ready() = Cue.required.all { input(it) != null }
+    fun input(cue: Cue) = input("cue-${cue.name}")
+    fun save(cue: Cue, pcm: ShortArray) = save("cue-${cue.name}", pcm)
+    fun sample(word: PrayerWord) = input("sample-${word.name}")
+    fun saveSample(word: PrayerWord, pcm: ShortArray) = save("sample-${word.name}", pcm)
 
-    fun input(cue: Cue): ShortArray? = runCatching {
-        val bytes = file(cue).readBytes()
-        require(bytes.size in 6400..96000 && bytes.size % 2 == 0)
+    private fun input(name: String): ShortArray? = runCatching {
+        val bytes = file(name).readBytes()
+        require(bytes.size in 6400..160000 && bytes.size % 2 == 0)
         ShortArray(bytes.size / 2).also {
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it)
         }
     }.getOrNull()
 
-    fun save(cue: Cue, pcm: ShortArray) {
+    private fun save(name: String, pcm: ShortArray) {
         val bytes = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         bytes.asShortBuffer().put(pcm)
-        val staging = File(directory, file(cue).name + ".pending")
+        val staging = File(directory, file(name).name + ".pending")
         staging.writeBytes(bytes.array())
-        check(staging.renameTo(file(cue)))
+        check(staging.renameTo(file(name)))
     }
 }
 
@@ -52,9 +60,9 @@ internal fun createRecorder(): AudioRecord {
         AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, frameSize * 8))
 }
 
-internal fun recordCue(): ShortArray? {
+internal fun recordCue(seconds: Int = 3): ShortArray? {
     val input = createRecorder()
-    val raw = ShortArray(rate * 3)
+    val raw = ShortArray(rate * seconds)
     var size = 0
     try {
         input.startRecording()
@@ -66,8 +74,9 @@ internal fun recordCue(): ShortArray? {
     } finally { input.release() }
     var first = -1
     var last = 0
-    for (start in 0 until size - frameSize step frameSize) {
-        if (level(raw, start, frameSize) > .014) {
+    val threshold = speechFloor(raw, size)
+    for (start in 0..size - frameSize step frameSize) {
+        if (level(raw, start, frameSize) > threshold) {
             if (first < 0) first = start
             last = start + frameSize
         }
@@ -99,9 +108,18 @@ private fun spectrum(samples: ShortArray, offset: Int): DoubleArray {
     return DoubleArray(vector.size) { vector[it] - center }
 }
 
-private fun features(pcm: ShortArray): List<DoubleArray> =
-    (0..pcm.size - frameSize step frameSize).filter { level(pcm, it, frameSize) > .012 }
+private fun speechFloor(pcm: ShortArray, size: Int = pcm.size): Double {
+    val levels = (0..size - frameSize step frameSize).map { level(pcm, it, frameSize) }.sorted()
+    return ((levels.firstOrNull()?.let { levels[levels.size / 5] } ?: 0.0) * 2.0)
+        .coerceIn(.0018, .025)
+}
+
+private fun features(pcm: ShortArray): List<DoubleArray> {
+    val threshold = speechFloor(pcm)
+    return (0..pcm.size - frameSize step frameSize)
+        .filter { level(pcm, it, frameSize) > threshold }
         .map { spectrum(pcm, it) }
+}
 
 private fun distance(first: List<DoubleArray>, second: List<DoubleArray>): Double {
     if (first.size < 10 || second.size < 10 || first.size !in (second.size / 2)..(second.size * 2)) return Double.POSITIVE_INFINITY
@@ -119,46 +137,23 @@ private fun distance(first: List<DoubleArray>, second: List<DoubleArray>): Doubl
     return previous.last() / maxOf(first.size, second.size)
 }
 
-internal class CueListener(clips: CueClips, private val onMatch: (Cue?) -> Unit) {
-    private val templates = Cue.entries.mapNotNull { cue -> clips.input(cue)?.let { cue to features(it) } }
-    @Volatile private var live = false
-
-    fun start() {
-        if (templates.size != Cue.entries.size) return
-        live = true
-        thread(name = "local-cue-listener") {
-            val input = runCatching { createRecorder() }.getOrNull() ?: return@thread
-            try {
-                input.startRecording()
-                val frame = ShortArray(frameSize)
-                val utterance = ArrayList<ShortArray>()
-                var silence = 0
-                while (live) {
-                    if (input.read(frame, 0, frame.size, AudioRecord.READ_BLOCKING) != frame.size) break
-                    if (level(frame) > .018) {
-                        utterance.add(frame.copyOf())
-                        silence = 0
-                    } else if (utterance.isNotEmpty()) silence++
-                    if (silence < 8 && utterance.size < 120) continue
-                    if (utterance.size in 10..119) {
-                        val samples = ShortArray(utterance.size * frameSize)
-                        utterance.forEachIndexed { i, block -> block.copyInto(samples, i * frameSize) }
-                        val heard = features(samples)
-                        val ranked = templates.map { (cue, template) -> cue to distance(heard, template) }
-                            .sortedBy { it.second }
-                        val best = ranked.first()
-                        onMatch(best.first.takeIf { best.second < 1.65 && ranked[1].second - best.second > .35 })
-                    }
-                    utterance.clear()
-                    silence = 0
-                }
-            } catch (_: RuntimeException) {
-                // Motion counting continues if capture is interrupted.
-            } finally { input.release() }
-        }
+internal class PersonalSpeech(clips: CueClips) {
+    private val templates = PrayerWord.samples.mapNotNull { word ->
+        (clips.sample(word) ?: if (word == PrayerWord.Takbir) clips.input(Cue.Takbir) else null)
+            ?.let { word to features(it) }
     }
+    val ready get() = templates.isNotEmpty()
 
-    fun stop() { live = false }
+    fun match(bytes: ByteArray): PrayerWord? {
+        val pcm = ShortArray(bytes.size / 2)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
+        val heard = features(pcm)
+        val ranked = templates.map { (word, template) -> word to distance(heard, template) }.sortedBy { it.second }
+        val best = ranked.firstOrNull() ?: return null
+        val margin = (ranked.getOrNull(1)?.second ?: Double.POSITIVE_INFINITY) - best.second
+        return best.first.takeIf { best.second < if (ranked.size == 1) 1.65 else 2.05 }
+            ?.takeIf { margin > .24 }
+    }
 }
 
 internal fun AudioManager.bluetoothOutputs(): List<AudioDeviceInfo> =

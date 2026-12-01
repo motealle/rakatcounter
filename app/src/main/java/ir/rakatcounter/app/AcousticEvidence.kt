@@ -1,13 +1,16 @@
 package ir.rakatcounter.app
 
 import android.media.AudioRecord
+import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 import kotlin.concurrent.thread
 import kotlin.math.*
 
 internal data class Acoustic(val level: Float, val noise: Float, val voice: Float, val peak: Float, val timbre: Float = 0f)
 
-internal class AcousticEvidence(private val segment: ((ByteArray) -> Unit)? = null, private val update: (Acoustic) -> Unit) {
+internal data class Utterance(val pcm: ByteArray, val started: Long, val ended: Long)
+
+internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = null, private val update: (Acoustic) -> Unit) {
     @Volatile private var active = true
     fun stop() { active = false }
 
@@ -24,8 +27,10 @@ internal class AcousticEvidence(private val segment: ((ByteArray) -> Unit)? = nu
         var index = 0
         var gap = 5
         var onset = true
-        var bestLag = 0
+        var bestLag: Int
         var speechFrames = 0
+        var speechStart = 0L
+        var lastVoicedAt = 0L
         val speech = if (segment != null) ByteArrayOutputStream() else null
         try {
             input.startRecording()
@@ -73,10 +78,13 @@ internal class AcousticEvidence(private val segment: ((ByteArray) -> Unit)? = nu
                     strength = max(strength, (.43 + harmonic*.28 + ((rms/floor-2)/9).coerceIn(0f, .27f)).toFloat())
                 }
                 if (speech != null && (voiced || speech.size() > 0)) {
-                    if (voiced) speechFrames++
+                    if (voiced) {
+                        lastVoicedAt = SystemClock.elapsedRealtime()
+                        if (speechFrames++ == 0) speechStart = lastVoicedAt - 40
+                    }
                     for (value in frame) { speech.write(value.toInt() and 255); speech.write(value.toInt() ushr 8 and 255) }
-                    if (gap >= 9 || speech.size() >= rate * 6) {
-                        if (speechFrames >= 5) segment?.invoke(speech.toByteArray())
+                    if (gap >= 6 || speech.size() >= rate * 10) {
+                        if (speechFrames >= 5) segment?.invoke(Utterance(speech.toByteArray(), speechStart, lastVoicedAt))
                         speech.reset()
                         speechFrames = 0
                     }
