@@ -327,7 +327,7 @@ class PrayerSession : Service(), SensorEventListener {
             }
         }
         val tone = when (phase) {
-            0 -> Melody.Begin.takeIf { acceptedMoves == 1 }
+            0 -> if (acceptedMoves == 1) Melody.Begin else Melody.Rise
             1 -> Melody.Bow
             2 -> Melody.Rise
             3 -> Melody.Sajda
@@ -447,7 +447,7 @@ class PrayerSession : Service(), SensorEventListener {
         }
         shutdown(stopMelody = !completed)
         state.value = state.value.copy(active = false, position = message, expected = "", microphone = false,
-            threshold = false, recitation = null, feedbackId = traceId.takeIf { session != null && guesses.isNotEmpty() })
+            threshold = false, recitation = null, feedbackId = traceId.takeIf { session != null && (guesses.isNotEmpty() || frames.isNotEmpty()) })
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
