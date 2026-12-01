@@ -15,6 +15,7 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class PixelCamera(
@@ -42,8 +43,9 @@ internal class PixelCamera(
     fun start() {
         worker.post {
             try {
-                val lenses = manager.cameraIdList.map { it to manager.getCameraCharacteristics(it) }
-                val lens = lenses.firstOrNull { it.second[CameraCharacteristics.LENS_FACING] == CameraCharacteristics.LENS_FACING_FRONT }
+                val lens = manager.cameraIdList.asSequence().mapNotNull { id ->
+                    runCatching { id to manager.getCameraCharacteristics(id) }.getOrNull()
+                }.firstOrNull { it.second[CameraCharacteristics.LENS_FACING] == CameraCharacteristics.LENS_FACING_FRONT }
                     ?: error("No front lens")
                 orientation = lens.second[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0
                 val selected = lens.second[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
@@ -60,41 +62,62 @@ internal class PixelCamera(
                     override fun onOpened(device: CameraDevice) {
                         if (closed.get()) { device.close(); return }
                         camera = device
-                        connect(device, input)
+                        val ranges = lens.second[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty()
+                        connect(device, input, ranges.filter { it.upper >= 8 }.minByOrNull { it.upper })
                     }
-                    override fun onDisconnected(device: CameraDevice) { device.close(); fail() }
-                    override fun onError(device: CameraDevice, error: Int) { device.close(); fail() }
+                    override fun onDisconnected(device: CameraDevice) { device.close(); fail("Camera disconnected") }
+                    override fun onError(device: CameraDevice, error: Int) { device.close(); fail("Camera error $error") }
                 }, worker)
-            } catch (_: Exception) { fail() }
+            } catch (error: Exception) { fail("Camera operation failed", error) }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun connect(device: CameraDevice, input: ImageReader) {
+    private fun connect(device: CameraDevice, input: ImageReader, fps: android.util.Range<Int>?) {
         try {
             val surface = input.surface
-            capture = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(surface) }.build()
+            val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(surface)
+                if (preview && fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
+            }.build()
+            capture = request
             device.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
                     if (closed.get()) { session.close(); return }
                     stream = session
                     onStatus(if (preview) "دوربین جلو · پیش‌نمایش" else "قرینهٔ تصویر · دوربین جلو رو به بالا")
+                    if (preview && isStillFacingUp()) {
+                        try {
+                            session.setRepeatingRequest(request, null, worker)
+                            repeating = true
+                        } catch (error: Exception) { fail("Preview could not start", error) }
+                    }
                     worker.post(cycle)
                 }
-                override fun onConfigureFailed(session: CameraCaptureSession) { session.close(); fail() }
+                override fun onConfigureFailed(session: CameraCaptureSession) { session.close(); fail("Unsupported preview configuration") }
             }, worker)
-        } catch (_: Exception) { fail() }
+        } catch (error: Exception) { fail("Camera operation failed", error) }
     }
 
+    private var repeating = false
     private val cycle = object : Runnable {
         override fun run() {
             if (closed.get()) return
             try {
-                if (isStillFacingUp()) {
+                val allowed = isStillFacingUp()
+                if (preview) {
+                    if (allowed && !repeating) {
+                        capture?.let { stream?.setRepeatingRequest(it, null, worker) }
+                        repeating = true
+                    } else if (!allowed && repeating) {
+                        stream?.stopRepeating()
+                        repeating = false
+                    }
+                } else if (allowed) {
                     capture?.let { stream?.capture(it, null, worker) }
                 }
                 worker.postDelayed(this, interval)
-            } catch (_: Exception) { fail() }
+            } catch (error: Exception) { fail("Camera operation failed", error) }
         }
     }
 
@@ -104,7 +127,7 @@ internal class PixelCamera(
             input.acquireLatestImage()?.use { image ->
                 val now = SystemClock.elapsedRealtime()
                 if (now < nextAt || !isStillFacingUp()) return
-                nextAt = now + 85
+                nextAt = now + interval
                 val plane = image.planes[0]
                 val w = 32
                 val h = 24
@@ -118,7 +141,7 @@ internal class PixelCamera(
                 val bitmap = if (preview) previewFrame(image) else null
                 onFrame(evidence.observe(now, pixels, w, h), bitmap)
             }
-        } catch (_: Exception) { fail() }
+        } catch (error: Exception) { fail("Camera operation failed", error) }
     }
 
     private fun previewFrame(image: Image): Bitmap {
@@ -166,8 +189,9 @@ internal class PixelCamera(
         }
     }
 
-    private fun fail() {
+    private fun fail(reason: String, error: Exception? = null) {
         if (closed.get()) return
+        Log.w("PrayerPixelCamera", reason, error)
         onStatus(unavailable)
         stop()
     }
