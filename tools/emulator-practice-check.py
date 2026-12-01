@@ -32,7 +32,7 @@ if lookup("۱") is None:
 press("پایان جلسه")
 print("Manual practice passed: one completed rakat after the second prostration")
 
-if __import__("os").environ.get("VERSION") in ("05", "06", "07"):
+if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
     app = "ir.rakatcounter.app"
     adb("shell", "pm", "grant", app, "android.permission.RECORD_AUDIO")
     adb("shell", "pm", "grant", app, "android.permission.POST_NOTIFICATIONS")
@@ -51,7 +51,7 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07"):
     press("پایان جلسه")
     print("Live session correction and timeline passed")
 
-    if __import__("os").environ.get("VERSION") == "07":
+    if __import__("os").environ.get("VERSION") in ("07", "08"):
         if lookup("این جلسه چطور بود؟") is None:
             raise RuntimeError("End of session did not show satisfaction prompt")
         press("فعلاً نه")
@@ -61,6 +61,19 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07"):
         if lookup("ویرایش") is None:
             press("تنظیمات")
         press("ویرایش")
-        if lookup("سورهٔ حمد") is None or lookup("سورهٔ توحید") is None:
+        if lookup("سورهٔ حمد") is None:
             raise RuntimeError("First-rakat timing editor did not open")
         print("End-session satisfaction prompt and first-rakat editor passed")
+        if __import__("os").environ.get("VERSION") == "08":
+            press("شروع اندازه‌گیری")
+            time.sleep(1.0)
+            # The live elapsed time intentionally changes the button's text.
+            stop = next((node for node in read_screen().iter("node")
+                if (node.get("text") or "").startswith("توقف ·")), None)
+            if stop is None:
+                raise RuntimeError("Guided timing did not start")
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", stop.get("bounds", "")))
+            adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+            if lookup("شروع اندازه‌گیری") is None:
+                raise RuntimeError("Guided timing did not return to idle")
+            print("Two-tap guided timing passed")

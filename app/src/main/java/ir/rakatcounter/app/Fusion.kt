@@ -38,6 +38,10 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private val past = mutableListOf<Step>()
     private val future = ArrayDeque<Step>()
     private val peaks = ArrayDeque<Pair<Long, Float>>()
+    private var closeCueAt = -10000L
+    fun nearSajdaEnd(at: Long) { closeCueAt = at }
+    val expectsSajdaEnd get() = !finished && (phase == 4 || phase == 0 && completed > 0)
+
     private var wordAt = -10000L
     private var word: PrayerWord? = null
     val canUndo get() = past.isNotEmpty()
@@ -89,6 +93,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         peaks.clear()
         candidateAfter = null
         wordAt = -10000
+        closeCueAt = -10000
     }
     var phase = 0
         private set
@@ -102,8 +107,9 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         !finished && (phase != 0 || completed > 0) && at >= gateAt()
     fun measuredPartAt(at: Long): FirstInterval? = when {
         first.isEmpty() || finished -> null
-        phase == 1 && completed == 0 ->
-            if (at - endedAt < first.getValue(FirstInterval.Hamd)) FirstInterval.Hamd else FirstInterval.Tawhid
+        phase == 1 && completed in 0..1 ->
+            if (at - endedAt < first.getValue(FirstInterval.Hamd)) FirstInterval.Hamd
+            else if (completed == 0) FirstInterval.Tawhid else FirstInterval.SecondSurah
         phase == 0 && completed == 1 ->
             if (at - endedAt < first.getValue(FirstInterval.SecondProstration)) FirstInterval.SecondProstration
             else FirstInterval.Stand
@@ -157,7 +163,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val nearby = reference != null && fit >= .62f
         val movement = if (!floor && stable && recentMove)
             ((angle - 4) / 24f).coerceIn(0f, 1f) * (.79f + .17f * fit + if (pocket) .04f else 0f) else 0f
-        val voice = if (peakedAt >= 0 && now - peakedAt in 0..1400) peaked else 0f
+        val closeSajda = floor && expectsSajdaEnd && now - closeCueAt in 0..850
+        val voice = if (closeSajda) .90f else if (peakedAt >= 0 && now - peakedAt in 0..1400) peaked else 0f
         val repeated = peaks.size >= 3 && now - peaks.last().first <= 1050 &&
             peaks.zipWithNext().takeLast(2).all { (a,b) ->
                 b.first-a.first in 480..1900 && abs(a.second-b.second) < .22f
@@ -167,7 +174,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val window = window()
         val timing = window.weight(dwell)
         val heard = word?.takeIf { now - wordAt in 0..1550 }
-        val lexical = heard?.stages?.contains(phase) == true
+        val lexical = closeSajda || heard?.stages?.contains(phase) == true
         val postureWords = heard in setOf(PrayerWord.Recitation, PrayerWord.Bow, PrayerWord.Prostration, PrayerWord.Tasbih)
         val bonus = if (lexical) .16f else 0f
         val rhythm = if (repeated && phase in listOf(2,4,0)) .07f else 0f
@@ -193,7 +200,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             (if (floor && completed == 0 && first.isNotEmpty()) .87 else .52)
         val strongMotion = movement >= .56f
         val firstStandWithoutMotion = floor && phase == 0 && completed == 1 &&
-            dwell < window.mean * .72 && heard != PrayerWord.Rising
+            dwell < window.mean * .72 && heard != PrayerWord.Rising && !closeSajda
         val strongVoice = voice >= .77f && !firstStandWithoutMotion && (lexical || !earlyReading)
         val required = if (floor) .72f else .48f
         val supported = if (floor) strongVoice else opening && stable && vector != null ||
@@ -219,7 +226,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         diagnostic = ""
         val accepted = Guess(now, phase, stages[phase], score.coerceAtMost(1f), movement, voice, timing,
-            repeated, pocket, words = heard?.title.orEmpty(), dwell = dwell)
+            repeated, pocket, words = if (closeSajda) "سکوت پس از ذکر نزدیک سجده" else heard?.title.orEmpty(), dwell = dwell)
         future.clear()
         commit(Step(accepted, vector))
         return accepted

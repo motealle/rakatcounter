@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -34,7 +35,8 @@ internal enum class SessionMode(val label: String) {
 
 internal data class SessionRequest(
     val prayer: String, val target: Int, val pocket: String, val floor: Boolean,
-    val mode: SessionMode, val device: Int?, val listen: Boolean
+    val mode: SessionMode, val device: Int?, val listen: Boolean,
+    val autoPlacement: Boolean = false, val city: PrayerCity? = null, val silenceCalls: Boolean = false
 )
 
 internal data class SessionView(
@@ -45,7 +47,7 @@ internal data class SessionView(
     val stage: Int = -1, val revision: Int = 0, val canUndo: Boolean = false,
     val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
     val threshold: Boolean = false, val recitation: FirstInterval? = null, val estimateLeft: Long = 0L,
-    val feedbackId: String? = null
+    val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false
 )
 
 class PrayerSession : Service(), SensorEventListener {
@@ -66,6 +68,15 @@ class PrayerSession : Service(), SensorEventListener {
     private lateinit var sensors: SensorManager
     private lateinit var audio: AudioManager
     private var request: SessionRequest? = null
+    private var floor = false
+    private var qibla: Double? = null
+    private var heading: Double? = null
+    private var declination = 0f
+    private var callQuiet: CallQuiet? = null
+    private val placement = PlacementLogic()
+    private val closeSajda = CloseSajda()
+    private var heardCloseSajda = false
+    private var acousticAt = 0L
     private var engine: Fusion? = null
     private var current: Motion? = null
     private var angularSpeed = 0f
@@ -103,24 +114,47 @@ class PrayerSession : Service(), SensorEventListener {
     private val tick = object : Runnable {
         override fun run() {
             val session = request ?: return
-            val tracker = engine ?: return
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - startedAt
             val vector = current
             val tilt = vector?.angle(Motion(0f, 0f, 9.81f)) ?: 0f
             val motion = maxOf(angularSpeed, if (now - latestAccelAt < 280) accelMotion else 0f)
+            val detected = placement.observe(elapsed, vector, motion)
+            if (engine == null) {
+                if (detected != null) configureEngine(session, detected)
+                if (engine == null) {
+                    handler.postDelayed(this, 65)
+                    return
+                }
+            }
+            val tracker = engine ?: return
+            val aligned = heading?.let { direction ->
+                qibla?.let { target -> QiblaGeometry.offset(direction, target) < 23 }
+            } == true
+            if (closeSajda.observe(elapsed, floor && tracker.expectsSajdaEnd && now >= mutedUntil &&
+                now - acousticAt in 0..240, aligned, placement.flatAndStill, a.level, a.noise, a.voice)) {
+                heardCloseSajda = true
+                tracker.nearSajdaEnd(elapsed)
+            }
+            val placementHint = when {
+                floor && heardCloseSajda -> "قرارگیری کنار مهر محتمل است"
+                floor && aligned -> "روی سطح ثابت · هم‌جهت قبله"
+                floor -> "روی سطح ثابت"
+                else -> "حالت همراه بدن"
+            }
             val sample = Evidence(elapsed, motion, tilt, a.level, a.voice, a.noise, proximity, lowLight)
             val old = state.value
             val threshold = tracker.nearThreshold(elapsed)
             val reading = tracker.measuredPartAt(elapsed)
             val left = (tracker.estimateLeft(elapsed) + 999) / 1000
-            if (threshold != old.threshold || reading != old.recitation || left != old.estimateLeft) {
-                state.value = old.copy(threshold = threshold, recitation = reading, estimateLeft = left)
+            if (threshold != old.threshold || reading != old.recitation || left != old.estimateLeft || placementHint != old.placementHint) {
+                state.value = old.copy(threshold = threshold, recitation = reading,
+                    estimateLeft = left, placementHint = placementHint)
             }
             if (elapsed - lastFrame >= 180) {
                 lastFrame = elapsed
                 frames.add(sample)
-                if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(session.floor, true), diagnostic = tracker.diagnostic)
+                if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(floor, true), diagnostic = tracker.diagnostic)
             }
             tracker.update(sample, vector)?.let { accepted(it, tracker, now) }
             if (request != null) handler.postDelayed(this, 65)
@@ -130,7 +164,7 @@ class PrayerSession : Service(), SensorEventListener {
         override fun run() {
             val session = request ?: return
             val now = SystemClock.elapsedRealtime()
-            if (!session.floor && now - lastMotion > 6000L) {
+            if (!floor && now - lastMotion > 6000L) {
                 finish(false, "جریان دادهٔ حسگر قطع شد.")
                 return
             }
@@ -172,6 +206,12 @@ class PrayerSession : Service(), SensorEventListener {
         val useMic = session.listen && checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         request = session
+        floor = session.floor
+        session.city?.let { city ->
+            qibla = QiblaGeometry.bearing(city.latitude, city.longitude)
+            declination = GeomagneticField(city.latitude.toFloat(), city.longitude.toFloat(), 0f,
+                System.currentTimeMillis()).declination
+        }
         startedAt = SystemClock.elapsedRealtime()
         traceId = System.currentTimeMillis().toString()
         haptic = getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("haptic-moves", true)
@@ -183,7 +223,8 @@ class PrayerSession : Service(), SensorEventListener {
         }
         state.value = SessionView(active = true, prayer = session.prayer, position = "جلسه آماده است",
             expected = stages[0], mode = session.mode, microphone = useMic,
-            output = if (session.mode == SessionMode.Bluetooth) "بلوتوث مسلح" else session.mode.label)
+            output = if (session.mode == SessionMode.Bluetooth) "بلوتوث مسلح" else session.mode.label,
+            placementHint = if (session.autoPlacement) "در حال تشخیص قرارگیری" else "")
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
@@ -194,6 +235,12 @@ class PrayerSession : Service(), SensorEventListener {
             } else if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(notificationId, notification(), 0)
             } else startForeground(notificationId, notification())
+            if (session.silenceCalls) {
+                callQuiet = CallQuiet(this)
+                val success = callQuiet?.begin() == true
+                state.value = state.value.copy(callsQuiet = success)
+                if (!success) log("تماس بی‌صدا نشد؛ دسترسی مزاحم نشوید را بررسی کنید.")
+            }
             lock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ir.rakatcounter.app:prayer").also {
                     it.setReferenceCounted(false)
@@ -201,7 +248,8 @@ class PrayerSession : Service(), SensorEventListener {
                 }
             val motion = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
                 ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            if (!session.floor && (motion == null || !sensors.registerListener(this, motion, SensorManager.SENSOR_DELAY_GAME))) {
+            val hasMotion = motion != null && sensors.registerListener(this, motion, SensorManager.SENSOR_DELAY_GAME)
+            if (!session.floor && !hasMotion) {
                 finish(false, "حسگر حرکت فعال نشد.")
                 return START_NOT_STICKY
             }
@@ -214,9 +262,10 @@ class PrayerSession : Service(), SensorEventListener {
                     sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
                 }
             }
-            val (movement, voice) = LabTrace(this).weights(session.floor)
-            val firstTimings = FirstInterval.entries.associateWith { it.load(getSharedPreferences("prayer", MODE_PRIVATE)) }
-            engine = Fusion(session.floor, session.target, movement, voice, LabTrace(this).profile(session.floor), firstTimings)
+            if (qibla != null) sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+                sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+            if (!session.autoPlacement) configureEngine(session, session.floor)
             lastMotion = SystemClock.elapsedRealtime()
             val storage = CueClips(this)
             if (session.mode == SessionMode.Bluetooth && useMic && gyroAvailable && session.device != null) {
@@ -244,6 +293,7 @@ class PrayerSession : Service(), SensorEventListener {
                     if (request !== session) return@post
                     a = acoustic
                     val now = SystemClock.elapsedRealtime()
+                    acousticAt = now
                     if (acoustic.peak > 0f && now >= mutedUntil) {
                         voiceHits++
                         lastPhrase = now
@@ -259,12 +309,33 @@ class PrayerSession : Service(), SensorEventListener {
         return START_NOT_STICKY
     }
 
+    private fun configureEngine(session: SessionRequest, resolvedFloor: Boolean) {
+        floor = resolvedFloor
+        val store = LabTrace(this)
+        val (movement, voice) = store.weights(floor)
+        val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
+        val timings = FirstInterval.entries.associateWith { it.load(prefs) }
+        engine = Fusion(floor, session.target, movement, voice, store.profile(floor), timings)
+        if (floor && !state.value.microphone) log("روی سطح ثابت · برای تشخیص صوتی، میکروفن را مجاز کنید.")
+    }
+
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     override fun onSensorChanged(event: SensorEvent) {
         val a = event.values
         val now = SystemClock.elapsedRealtime()
         when (event.sensor.type) {
+            Sensor.TYPE_ROTATION_VECTOR -> {
+                if (event.accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE ||
+                    (a.size >= 5 && a[4] >= 0 && a[4] > .44f)) {
+                    heading = null
+                } else {
+                    val matrix = FloatArray(9)
+                    SensorManager.getRotationMatrixFromVector(matrix, a)
+                    val azimuth = SensorManager.getOrientation(matrix, FloatArray(3))[0]
+                    heading = QiblaGeometry.normalize(Math.toDegrees(azimuth.toDouble()) + declination)
+                }
+            }
             Sensor.TYPE_GYROSCOPE -> angularSpeed = sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2])
             Sensor.TYPE_PROXIMITY -> proximity = a[0] < event.sensor.maximumRange
             Sensor.TYPE_LIGHT -> lowLight = a[0] < 12
@@ -274,7 +345,7 @@ class PrayerSession : Service(), SensorEventListener {
                     val gravity = sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2])
                     accelMotion = .77f * accelMotion + .23f * kotlin.math.abs(gravity - 9.81f) / 2f
                     latestAccelAt = now
-                    if (sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) != null && request?.floor != true) return
+                    if (sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) != null) return
                 }
                 val inPocket = proximity == true || lowLight == true
                 pocketSince = if (!inPocket) 0 else if (pocketSince == 0L) now else pocketSince
@@ -289,9 +360,10 @@ class PrayerSession : Service(), SensorEventListener {
     }
 
     private fun correct(forward: Boolean) {
-        val tracker = engine ?: return
         val session = request ?: return
         val now = SystemClock.elapsedRealtime()
+        if (engine == null && forward) configureEngine(session, placement.flatAndStill)
+        val tracker = engine ?: return
         if (forward) {
             tracker.manual(now - startedAt)?.let { accepted(it, tracker, now) }
         } else {
@@ -301,7 +373,7 @@ class PrayerSession : Service(), SensorEventListener {
             acceptedMoves = guesses.size
             val previous = guesses.lastOrNull()
             state.value = state.value.copy(completed = tracker.completed, position = previous?.name ?: "جلسه آماده است",
-                expected = tracker.expected, trace = trace(session.floor, true), stage = previous?.stage ?: -1, threshold = false,
+                expected = tracker.expected, trace = trace(floor, true), stage = previous?.stage ?: -1, threshold = false,
                 revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
             log("اصلاح دستی · بازگشت")
             notifyStatus()
@@ -313,7 +385,7 @@ class PrayerSession : Service(), SensorEventListener {
         val phase = guess.stage
         guesses.add(guess)
         state.value = state.value.copy(completed = tracker.completed, position = guess.name,
-            expected = tracker.expected, trace = trace(session.floor, true), stage = phase, threshold = false,
+            expected = tracker.expected, trace = trace(floor, true), stage = phase, threshold = false,
             revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
         log(if (guess.manual) "دستی · ${guess.name}" else guess.name)
         acceptedMoves++
@@ -425,7 +497,7 @@ class PrayerSession : Service(), SensorEventListener {
     private fun finish(completed: Boolean, message: String) {
         val session = request
         if (session != null) {
-            val result = trace(session.floor, false)
+            val result = trace(floor, false)
             runCatching { LabTrace(this).save(result) }
             state.value = state.value.copy(trace = result)
             val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
@@ -439,7 +511,7 @@ class PrayerSession : Service(), SensorEventListener {
                 val done = prefs.getStringSet(key, emptySet()).orEmpty()
                 edit.putStringSet(key, done + session.prayer)
             }
-            if (completed && !session.floor && session.mode == SessionMode.Shadow && shadowCues >= 2) {
+            if (completed && !floor && session.mode == SessionMode.Shadow && shadowCues >= 2) {
                 edit.putLong("shadow-${session.pocket}", System.currentTimeMillis())
             }
             edit.putString("last-report", (listOf("${session.prayer} · ${state.value.completed} رکعت", message) +
@@ -447,7 +519,7 @@ class PrayerSession : Service(), SensorEventListener {
         }
         shutdown(stopMelody = !completed)
         state.value = state.value.copy(active = false, position = message, expected = "", microphone = false,
-            threshold = false, recitation = null, feedbackId = traceId.takeIf { session != null && (guesses.isNotEmpty() || frames.isNotEmpty()) })
+            threshold = false, recitation = null, callsQuiet = false, feedbackId = traceId.takeIf { session != null && (guesses.isNotEmpty() || frames.isNotEmpty()) })
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -456,6 +528,8 @@ class PrayerSession : Service(), SensorEventListener {
         if (stopMelody) melody?.stop()
         melody = null
         recordedTakbir = null
+        callQuiet?.restore()
+        callQuiet = null
         request = null
         engine = null
         sensors.unregisterListener(this)

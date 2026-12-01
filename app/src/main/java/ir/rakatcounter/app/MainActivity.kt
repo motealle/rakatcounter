@@ -139,6 +139,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var speechText by mutableStateOf("")
     private var transcript by mutableStateOf(false)
     private var latestManual by mutableStateOf(false)
+    private var autoPlacement by mutableStateOf(true)
+    private var placementHint by mutableStateOf("")
+    private var quietCalls by mutableStateOf(false)
+    private var quietGranted by mutableStateOf(false)
+    private var callsQuiet by mutableStateOf(false)
+    private var takbirStatus by mutableStateOf("")
     private var floor by mutableStateOf(false)
     private var useVoice by mutableStateOf(true)
     private var hapticMoves by mutableStateOf(true)
@@ -151,7 +157,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (it) action?.invoke() else {
             sound = "مجوز داده نشد"
             notice = "برای این قابلیت، مجوز میکروفن لازم است."
-            if (tab == 0 && !floor && mode == SessionMode.Silent) action?.invoke()
+            if (tab == 0 && (autoPlacement || !floor) && mode == SessionMode.Silent) action?.invoke()
         }
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -167,6 +173,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sensors = getSystemService(SensorManager::class.java)
         pocket = preferences.getString("selected-pocket", null)?.takeIf { it in places } ?: places.first()
         floor = preferences.getBoolean("lab-floor", false)
+        autoPlacement = preferences.getBoolean("lab-auto-placement", true)
+        quietCalls = preferences.getBoolean("quiet-calls", false)
+        quietGranted = CallQuiet(this).granted
         useVoice = preferences.getBoolean("lab-voice", true)
         hapticMoves = preferences.getBoolean("haptic-moves", true)
         trace = traces.latest()
@@ -200,6 +209,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             sessionRatingId = session.feedbackId
                         }
                         latestManual = session.trace?.guesses?.lastOrNull()?.manual == true
+                        placementHint = session.placementHint
+                        callsQuiet = session.callsQuiet
                         active = session.active
                         prayer = session.prayer
                         completed = session.completed
@@ -231,6 +242,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        val quiet = CallQuiet(this)
+        quietGranted = quiet.granted
+        if (!PrayerSession.view.value.active && PrayerSession.pending == null) quiet.restore()
         val motionSensor = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         motionSensor?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
@@ -301,7 +315,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
             prayer = recommended
         }
-        val selected = if (prayer == "نافله" || floor) SessionMode.Silent else mode
+        val selected = if (prayer == "نافله" || (!autoPlacement && floor)) SessionMode.Silent else mode
+        val explicitFloor = !autoPlacement && floor
+        val detectPlacement = autoPlacement && selected == SessionMode.Silent
         if (selected == SessionMode.Bluetooth && !readyForBluetooth()) {
             tab = 3
             notice = "ابتدا آزمون خاموش را با همین جیب کامل کنید و صدای بلندگوی بلوتوث را بیازمایید."
@@ -310,11 +326,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val begin = {
             stopMicrophone()
             demo = false
-            if (floor && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (explicitFloor && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 position = "حالت روی زمین به میکروفن نیاز دارد."
             } else {
-            PrayerSession.pending = SessionRequest(prayer, goal, pocket, floor, selected, device,
-                floor || useVoice || selected != SessionMode.Silent)
+            PrayerSession.pending = SessionRequest(prayer, goal, pocket, explicitFloor, selected, device,
+                explicitFloor || detectPlacement || useVoice || selected != SessionMode.Silent,
+                detectPlacement, prayerCities[city].takeIf { cityChosen }, quietCalls)
             trace = null
             try {
                 startForegroundService(Intent(this, PrayerSession::class.java))
@@ -334,9 +351,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else begin()
         }
-        if ((floor || useVoice || selected != SessionMode.Silent) &&
+        if ((explicitFloor || detectPlacement || useVoice || selected != SessionMode.Silent) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
-            (floor || selected != SessionMode.Silent || !preferences.getBoolean("asked-fusion-mic", false))) {
+            (explicitFloor || selected != SessionMode.Silent || !preferences.getBoolean("asked-fusion-mic", false))) {
             preferences.edit().putBoolean("asked-fusion-mic", true).apply()
             audioAction = prepare
             audioPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -368,12 +385,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             audioManager.bluetoothOutputs().any { it.id == device }
     }
 
-    private fun captureCue(cue: Cue) {
+    private fun captureCue(cue: Cue, personal: Boolean = false) {
         withMicrophone {
             if (recording != null || previewBusy) return@withMicrophone
             stopMicrophone()
             recording = cue
             notice = "ذکر را واضح بگویید. سه ثانیه فرصت دارید."
+            if (personal) takbirStatus = "اکنون یک بار الله‌اکبر بگویید."
             thread(name = "record-cue") {
                 val sample = runCatching { recordCue() }.getOrNull()
                 val saved = sample != null && runCatching { clips.save(cue, sample) }.isSuccess
@@ -383,10 +401,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         previewed = null
                         val edit = preferences.edit()
                         places.forEach { edit.remove("shadow-$it") }
+                        if (personal) {
+                            sessionTakbir = true
+                            beepEnabled = true
+                            edit.putBoolean("session-takbir", true).putBoolean("melody-enabled", true)
+                        }
                         edit.apply()
                         refreshClips()
                     }
                     notice = if (saved) "نمونه ذخیره شد." else "نمونه واضح نبود. دوباره تلاش کنید."
+                    if (personal) takbirStatus = if (saved) "صدای شما ذخیره و برای شمارش فعال شد."
+                        else "تکبیر واضح نبود. دوباره ضبط کنید."
                 }
             }
         }
@@ -574,6 +599,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
                 Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 15)
+                if (placementHint.isNotBlank()) Label(placementHint, Mint, 13)
+                if (callsQuiet) Label("زنگ و لرزش تماس بی‌صداست", Mint, 13)
+                else if (quietCalls) Label("سکوت تماس اعمال نشده است.", Gold, 13)
                 timingPart?.let { part -> Label("راهنمای زمان · ${part.title}", Gold, 14) }
                 if (completed < goal) {
                     if (timingReady) Label("آستانه رسیده · منتظر قرینهٔ حسگر", Color(0xFFFFD35C), 14, true)
@@ -638,12 +666,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(false to "داخل جیب", true to "روی زمین").forEach { (onFloor, title) ->
-                    FilterChip(selected = floor == onFloor, onClick = {
-                        floor = onFloor
-                        preferences.edit().putBoolean("lab-floor", floor).apply()
-                    }, label = { Label(title, Cream, 13) })
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("خودکار", "داخل جیب", "روی زمین").forEachIndexed { index, title ->
+                    FilterChip(selected = if (index == 0) autoPlacement else !autoPlacement && floor == (index == 2),
+                        onClick = {
+                            autoPlacement = index == 0
+                            floor = index == 2
+                            preferences.edit().putBoolean("lab-floor", floor)
+                                .putBoolean("lab-auto-placement", autoPlacement).apply()
+                        }, label = { Label(title, Cream, 12) })
                 }
             }
             Primary("شروع شمارش با حسگر") { startSession(false) }
@@ -748,6 +779,39 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     @Composable
     private fun Setup() {
         FirstRakatSettings()
+        PanelCard {
+            Label("تکبیر و تماس", Cream, 18, true)
+            Primary(if (recording == Cue.Takbir) "در حال ضبط…" else "ضبط تکبیر با صدای خودم",
+                enabled = recording == null && !previewBusy) { captureCue(Cue.Takbir, personal = true) }
+            val take = remember(clipCount, recording, takbirStatus) { clips.input(Cue.Takbir) }
+            if (take != null && recording == null) TextButton(onClick = {
+                if (soundGuide == null) soundGuide = MelodyPlayer(this@MainActivity)
+                soundGuide?.play(take)
+            }) { Label("شنیدن تکبیر ذخیره‌شده", Gold, 14) }
+            if (takbirStatus.isNotBlank()) Label(takbirStatus, Muted, 13)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = quietCalls, onCheckedChange = {
+                    quietCalls = it
+                    preferences.edit().putBoolean("quiet-calls", it).apply()
+                })
+                Label("تماس بی‌صدا و بدون لرزش در نماز", Cream, 13)
+            }
+            if (quietCalls && !quietGranted) {
+                TextButton(onClick = {
+                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+                }) { Label("دادن دسترسی مزاحم نشوید", Gold, 14) }
+                Label("تا دسترسی داده نشود، حالت تماس تغییر نمی‌کند.", Muted, 12)
+            }
+        }
+        PanelCard {
+            Label("قرار دادن گوشی کنار مهر", Cream, 17, true)
+            val direction = prayerCities[city].takeIf { cityChosen }?.let {
+                QiblaGeometry.bearing(it.latitude, it.longitude).toInt()
+            }
+            if (direction == null) Label("برای محاسبهٔ جهت قبله، شهر را در اوقات شرعی انتخاب کنید.", Muted, 13)
+            else Label("قبلهٔ ${prayerCities[city].name} · ${fa(direction)} درجه از شمال حقیقی", Mint, 14)
+            Label("سرِ گوشی را رو به قبله بگذارید و راه میکروفن را باز بگذارید. گوشی کنار مهر باشد، بیرون از محل فشار پیشانی.", Muted, 13)
+        }
         var showCities by remember { mutableStateOf(false) }
         var lastConnected by remember { mutableStateOf(audioManager.bluetoothOutputs()) }
         LaunchedEffect(Unit) {
@@ -898,13 +962,24 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         } }
         var expanded by remember { mutableStateOf(false) }
         var saved by remember { mutableStateOf(false) }
+        var measuring by remember { mutableStateOf<FirstInterval?>(null) }
+        var startAt by remember { mutableStateOf(0L) }
+        var elapsed by remember { mutableStateOf(0L) }
+        var measureStatus by remember { mutableStateOf("") }
+        LaunchedEffect(measuring) {
+            while (measuring != null) {
+                elapsed = SystemClock.elapsedRealtime() - startAt
+                delay(100)
+            }
+        }
         PanelCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Label("زمان‌بندی رکعت اول", Cream, 18, true)
-                TextButton(onClick = { expanded = !expanded }) { Label(if (expanded) "بستن" else "ویرایش", Gold, 14) }
+                TextButton(enabled = measuring == null, onClick = { expanded = !expanded }) { Label(if (expanded) "بستن" else "ویرایش", Gold, 14) }
             }
             if (expanded) {
+                Label("برای هر بخش «شروع» را بزنید، به روال معمول انجامش دهید و «توقف» را بزنید. زمان همان‌جا ذخیره می‌شود.", Muted, 13)
                 for (part in FirstInterval.entries) {
                     val current = fields.getValue(part)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -914,16 +989,35 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             if (raw.length <= 8) { fields[part] = raw; saved = false }
                         }, singleLine = true, modifier = Modifier.width(102.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            label = { Label("ثانیه", Muted, 11) }, isError = parseTiming(current) == null)
+                            label = { Label("ثانیه", Muted, 11) }, isError = parseTiming(current) == null,
+                            enabled = measuring == null)
                     }
+                    val running = measuring == part
+                    OutlinedButton(enabled = measuring == null || running, onClick = {
+                        if (running) {
+                            val duration = SystemClock.elapsedRealtime() - startAt
+                            measuring = null
+                            if (duration in 500L..180000L) {
+                                fields[part] = seconds(duration)
+                                preferences.edit().putLong(part.key, duration).apply()
+                                measureStatus = "${part.title} · ${fa(seconds(duration))} ثانیه ذخیره شد."
+                            } else measureStatus = "زمان خارج از محدوده بود. دوباره اندازه بگیرید."
+                        } else {
+                            measureStatus = ""
+                            startAt = SystemClock.elapsedRealtime()
+                            elapsed = 0L
+                            measuring = part
+                        }
+                    }) { Label(if (running) "توقف · ${fa(seconds(elapsed))}" else "شروع اندازه‌گیری", Gold, 13) }
                 }
-                Label("۴۲٫۲۹ ثانیهٔ آخر از اختلاف آخرین ثبت تا توقف کرنومتر آمده و قابل اصلاح است.", Muted, 12)
+                if (measureStatus.isNotBlank()) Label(measureStatus, Mint, 13)
+                Label("مقدار ۴۲٫۲۹ ثانیه برای رسیدن به قیام رکعت دوم تخمینی است.", Muted, 12)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = {
+                    TextButton(enabled = measuring == null, onClick = {
                         for (part in FirstInterval.entries) fields[part] = seconds(part.defaultMs)
                         saved = false
                     }) { Label("اعداد مرجع", Gold, 13) }
-                    Button(enabled = FirstInterval.entries.all { parseTiming(fields.getValue(it)) != null }, onClick = {
+                    Button(enabled = measuring == null && FirstInterval.entries.all { parseTiming(fields.getValue(it)) != null }, onClick = {
                         val edit = preferences.edit()
                         for (part in FirstInterval.entries) edit.putLong(part.key, requireNotNull(parseTiming(fields.getValue(part))))
                         edit.apply()

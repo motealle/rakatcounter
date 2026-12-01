@@ -29,6 +29,8 @@ internal object PrayerTiming {
         val duration = when {
             rakat == 0 && stage == 1 -> (first[FirstInterval.Hamd] ?: return null) +
                 (first[FirstInterval.Tawhid] ?: return null)
+            rakat == 1 && stage == 1 -> (first[FirstInterval.Hamd] ?: return null) +
+                (first[FirstInterval.SecondSurah] ?: return null)
             rakat == 0 && stage in 2..5 -> first[FirstInterval.entries[stage]]
             rakat == 1 && stage == 0 -> (first[FirstInterval.SecondProstration] ?: return null) +
                 (first[FirstInterval.Stand] ?: return null)
