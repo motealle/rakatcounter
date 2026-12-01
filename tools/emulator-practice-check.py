@@ -49,6 +49,11 @@ if version >= 5:
     if version >= 10:
         if lookup("زمان‌سنج موضع") is None or lookup("حمد") is None:
             raise RuntimeError("The live phase pie or its phase label did not appear")
+        if version >= 11:
+            shown = [node.get("text", "") for node in read_screen().iter("node")]
+            if not any("پخش تکبیر" in line for line in shown):
+                raise RuntimeError("The live log did not record the transition takbir")
+            print("Transition takbir request passed")
         with open("dist/screen.png", "wb") as screenshot:
             subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True)
         print("Live phase pie and Hamd label passed")
@@ -100,3 +105,20 @@ if version >= 5:
             if after != before:
                 raise RuntimeError(f"Previous Do Not Disturb mode was not restored: {before} -> {after}")
             print("Temporary call rule activation and restoration passed")
+
+if version >= 11:
+    if lookup("فعلاً نه") is not None:
+        press("فعلاً نه")
+    press("تنظیمات")
+    for _ in range(12):
+        if lookup("بررسی نسخهٔ تازه") is not None:
+            break
+        adb("shell", "input", "swipe", "540", "1770", "540", "430", "315")
+    press("بررسی نسخهٔ تازه")
+    for _ in range(12):
+        if lookup("آخرین نسخه نصب است.") is not None:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("The app did not recognize that its installed APK is current")
+    print("In-app HTTPS update check passed")
