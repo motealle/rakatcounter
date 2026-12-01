@@ -522,15 +522,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label("نسخهٔ ${fa(getString(R.string.snapshot_number))}", Gold, 12, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     }
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    when (tab) {
-                        0 -> Counter()
-                        1 -> Timeline()
-                        2 -> Sensors()
-                        else -> Setup()
+                key(tab) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                        when (tab) {
+                            0 -> Counter()
+                            1 -> Timeline()
+                            2 -> Sensors()
+                            else -> Setup()
+                        }
+                        Spacer(Modifier.height(4.dp))
                     }
-                    Spacer(Modifier.height(4.dp))
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).background(Panel, corners).padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)) {

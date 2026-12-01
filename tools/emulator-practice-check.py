@@ -58,6 +58,8 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07"):
         if lookup("تنظیم زمان‌بندی رکعت اول") is None:
             adb("shell", "input", "swipe", "540", "1550", "540", "760", "380")
         press("تنظیم زمان‌بندی رکعت اول")
+        if lookup("ویرایش") is None:
+            press("تنظیمات")
         press("ویرایش")
         if lookup("سورهٔ حمد") is None or lookup("سورهٔ توحید") is None:
             raise RuntimeError("First-rakat timing editor did not open")
