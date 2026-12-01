@@ -49,6 +49,8 @@ def app_page(prefix, archive, stylesheet, home, footer):
         extra += "<p>در نسخهٔ ۱۰، زمان‌سنج دایره‌ای وضعیت‌ها، مکث متناسب با موضع و بررسی به‌روزرسانی از داخل برنامه در دسترس‌اند.</p>"
     if int(version) >= 11:
         extra += "<p>در نسخهٔ ۱۱، مکث‌ها کوتاه‌تر شده‌اند، زمان انتظار در دایرهٔ جداگانه دیده می‌شود و تکبیر گذار دوباره پخش می‌شود.</p>"
+    if int(version) >= 12:
+        extra += f'<p>نسخهٔ ۱۲ پنجرهٔ زودهنگام گذار و نمایش دلیل تمدید را اضافه می‌کند. <a href="{prefix}technology.md" download>دانلود سند فنی Markdown</a></p>'
     latest = int(version) >= 4
     lead = ("در جیب یا روی زمین، بدون کالیبراسیون دستی شروع کنید و شواهد هر تشخیص را در تایم‌لاین ببینید."
         if latest else "رکعت‌های نماز را با کالیبره‌کردن حرکت گوشی بشمارید و پیش از استفاده، نتیجه را در یک جلسهٔ تمرین بررسی کنید.")
@@ -108,6 +110,8 @@ snapshot["style.css"] = Path("site/style.css").read_bytes()
 snapshot["sahel.woff2"] = Path("site/sahel.woff2").read_bytes()
 snapshot["sahel-license.txt"] = Path("site/sahel-license.txt").read_bytes()
 snapshot["SHA256SUMS"] = f"{digest}  {apk}\n".encode()
+if int(version) >= 12:
+    snapshot["technology.md"] = Path("doc/technology.md").read_bytes()
 snapshot["index.html"] = app_page("", "../", "style.css", "../../", '<a href="../">همهٔ نسخه‌ها</a>')
 
 stage = "FTP login"

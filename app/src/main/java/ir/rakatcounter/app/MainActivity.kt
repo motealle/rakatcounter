@@ -33,10 +33,6 @@ import java.util.Locale
 import androidx.compose.foundation.Image
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
@@ -139,12 +135,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var canRedo by mutableStateOf(false)
     private var prayerClock by mutableStateOf<PrayerClock?>(null)
     private var waitingForTrigger by mutableStateOf(false)
+    private var extensionEvidence by mutableStateOf<String?>(null)
+    private var transitionEvidence by mutableStateOf<String?>(null)
     private var sessionRatingId by mutableStateOf<String?>(null)
     private var sessionTakbir by mutableStateOf(true)
     private var takbirOnTiming by mutableStateOf(true)
     private var diagnostic by mutableStateOf("")
     private var speechText by mutableStateOf("")
-    private var voiceMode by mutableStateOf(VoiceMode.Samples)
+    private var voiceMode by mutableStateOf(VoiceMode.Combined)
     private var recordingWord by mutableStateOf<PrayerWord?>(null)
     private var sampleRevision by mutableIntStateOf(0)
     private val updater by lazy { AppUpdate(applicationContext) }
@@ -224,8 +222,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         useVoice = preferences.getBoolean("lab-voice", true)
         hapticMoves = preferences.getBoolean("haptic-moves", true)
         trace = traces.latest()
-        voiceMode = VoiceMode.read(preferences.getString("voice-strategy", null),
-            preferences.getBoolean("lab-transcript", false))
+        voiceMode = VoiceMode.read(preferences.getString("voice-strategy", null))
         gpsCity = preferences.getString("gps-city-name", null)?.let {
             PrayerCity(it, preferences.getFloat("gps-lat", 0f).toDouble(),
                 preferences.getFloat("gps-lon", 0f).toDouble())
@@ -253,6 +250,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         speechText = session.speechText
                         diagnostic = session.diagnostic
                         prayerClock = session.clock
+                        extensionEvidence = session.extension
+                        transitionEvidence = session.transitionEvidence
                         waitingForTrigger = session.clock?.let {
                             it.deadline != null && SystemClock.elapsedRealtime() >= it.normalEnd
                         } == true
@@ -622,7 +621,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         BackHandler(tab != 0 && !active) { if (microphone) stopMicrophone(); tab = 0 }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
             listOf(Color(0xFF172A25), Ink, Ink)))) {
-            if (active && waitingForTrigger) WaitingGlow()
+            if (active && !demo) prayerClock?.let { WaitingGlow(it) }
             if (flash.value > 0f) {
                 val color = Color(0xFFFF901F)
                 Box(Modifier.fillMaxSize().zIndex(1f).background(
@@ -677,13 +676,24 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
-    private fun WaitingGlow() {
-        val transition = rememberInfiniteTransition(label = "waiting")
-        val opacity = transition.animateFloat(.25f, .62f,
-            infiniteRepeatable(tween(740), RepeatMode.Reverse), label = "waiting glow")
+    private fun WaitingGlow(clock: PrayerClock) {
+        val gate = clock.triggerFrom ?: return
+        var now by remember(clock) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(clock) {
+            delay((gate - now).coerceAtLeast(0))
+            now = SystemClock.elapsedRealtime()
+            while (now < clock.normalEnd) {
+                delay(65)
+                now = SystemClock.elapsedRealtime()
+            }
+        }
+        if (now < gate) return
+        val approach = ((now - gate).toFloat() / (clock.normalEnd - gate).coerceAtLeast(1)).coerceIn(0f, 1f)
         Canvas(Modifier.fillMaxSize()) {
-            drawRect(Brush.verticalGradient(listOf(Color(0xFF987021).copy(alpha = opacity.value),
-                Color(0xFF624A19).copy(alpha = opacity.value * .44f), Color.Transparent)))
+            val pulse = .5f + .5f * kotlin.math.cos((now - gate) * .007f)
+            val alpha = if (approach == 1f) .64f else .08f + .56f * approach * (.50f + .50f * pulse)
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF987021).copy(alpha = alpha),
+                Color(0xFF624A19).copy(alpha = alpha * .44f), Color.Transparent)))
         }
     }
 
@@ -781,6 +791,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 prayerClock?.let { UpcomingPrayerTimers(it) }
                 if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
                 else Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 14)
+                extensionEvidence?.let { Label("شاهد تمدید · $it", Gold, 13, true) }
+                if (!latestTimed) transitionEvidence?.let { Label("شاهد گذار · $it", Muted, 12) }
                 if (latestTimed) Label("برآورد زمانی · بدون تأیید حسگر", Gold, 13, true)
                 if (placementHint.isNotBlank()) Label(placementHint, Mint, 13)
                 if (callsQuiet) Label("زنگ و لرزش تماس بی‌صداست", Mint, 13)

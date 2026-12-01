@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 internal enum class FirstInterval(val title: String, val defaultMs: Long) {
     Hamd("سورهٔ حمد", 26060),
     Tawhid("سورهٔ رکعت اول", 13420),
-    Bow("ذکر رکوع", 9270),
+    Bow("ذکر رکوع", 7000),
     Upright("قیام بعد از رکوع", 4840),
     FirstProstration("سجدهٔ اول", 7740),
     Sitting("نشستن میان دو سجده", 4760),

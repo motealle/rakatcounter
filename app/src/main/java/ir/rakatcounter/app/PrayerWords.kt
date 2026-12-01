@@ -7,12 +7,13 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
     Tasbih("سبحان الله"),
     TasbihSequence("سه بار سبحان الله"),
     Salawat("صلوات"),
+    Qunut("دعای قنوت"),
     Rising("بحول الله و قوته اقوم و اقعد", setOf(0)),
     Bow("ذکر رکوع"),
     Prostration("ذکر سجده");
 
     companion object {
-        val samples = listOf(Takbir, Recitation, Rise, Tasbih, TasbihSequence, Salawat)
+        val samples = listOf(Takbir, Recitation, Rise, Rising, Tasbih, TasbihSequence, Salawat, Qunut)
 
         fun match(text: String): List<PrayerWord> {
             val normalized = text.lowercase().replace(Regex("[\\u064B-\\u065F\\u0670\\u200Cـ]"), "")
@@ -22,7 +23,8 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
                 when {
                     found.value.startsWith("سمع") -> Rise
                     found.value.startsWith("بحول") -> Rising
-                    found.value.startsWith("اللهم") -> Salawat
+                    found.value.startsWith("اللهمصل") -> Salawat
+                    found.value.startsWith("ربنا") || found.value.startsWith("اللهماغفر") -> Qunut
                     "العظیم" in found.value -> Bow
                     "الاعلی" in found.value -> Prostration
                     found.value.startsWith("سبحان") -> Tasbih
@@ -32,7 +34,7 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
             }.toList()
         }
 
-        private val tokens = Regex("سمعاللهلمنحمده|بحولاللهوقوته[ا]?قومو[ا]?قعد|اللهمصلعلیمحمد(?:و(?:ال)?محمد)?|سبحانربیالعظیم|سبحانربیالاعلی|سبحانالله|بسمالله(?:الرحمنالرحیم)?|اللهاکبر")
+        private val tokens = Regex("سمعاللهلمنحمده|بحولاللهوقوته[ا]?قومو[ا]?قعد|ربنااتنافیدنیا|ربنااتنافیالدنیا|ربنااغفرلنا|اللهماغفرلنا|اللهمصلعلیمحمد(?:و(?:ال)?محمد)?|سبحانربیالعظیم|سبحانربیالاعلی|سبحانالله|بسمالله(?:الرحمنالرحیم)?|اللهاکبر")
     }
 }
 
@@ -43,7 +45,7 @@ internal enum class VoiceMode(val title: String, val samples: Boolean, val trans
     Combined("نمونه + گفتار محلی + حسگرها", true, true);
 
     companion object {
-        fun read(saved: String?, legacyTranscript: Boolean) =
-            entries.firstOrNull { it.name == saved } ?: if (legacyTranscript) Combined else Samples
+        fun read(saved: String?) =
+            entries.firstOrNull { it.name == saved } ?: Combined
     }
 }

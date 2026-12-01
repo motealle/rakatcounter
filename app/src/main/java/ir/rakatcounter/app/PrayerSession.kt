@@ -56,6 +56,7 @@ internal data class SessionView(
     val stage: Int = -1, val revision: Int = 0, val canUndo: Boolean = false,
     val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
     val clock: PrayerClock? = null, val recitation: FirstInterval? = null,
+    val extension: String? = null, val transitionEvidence: String? = null,
     val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
 )
 
@@ -90,6 +91,11 @@ class PrayerSession : Service(), SensorEventListener {
     private var engine: Fusion? = null
     private var current: Motion? = null
     private var angularSpeed = 0f
+    private var gyroAt = 0L
+    private var gyroNoise = .035f
+    private val stableNear = StableReading(180)
+    private val stableLight = StableReading(250)
+    private var headingAt = 0L
     private var gyroAvailable = false
     private var proximity: Boolean? = null
     private var lowLight: Boolean? = null
@@ -138,7 +144,11 @@ class PrayerSession : Service(), SensorEventListener {
             val elapsed = now - startedAt
             val vector = current
             val tilt = vector?.angle(Motion(0f, 0f, 9.81f)) ?: 0f
-            val motion = maxOf(angularSpeed, if (now - latestAccelAt < 280) accelMotion else 0f)
+            val motion = maxOf(if (now - gyroAt < 280) angularSpeed else 0f,
+                if (now - latestAccelAt < 280) accelMotion else 0f)
+            proximity = stableNear.read(now)
+            lowLight = stableLight.read(now)
+            pocketSince = if (proximity != true && lowLight != true) 0 else if (pocketSince == 0L) now else pocketSince
             val detected = placement.observe(elapsed, vector, motion)
             if (engine == null) {
                 if (detected != null) configureEngine(session, detected)
@@ -148,7 +158,7 @@ class PrayerSession : Service(), SensorEventListener {
                 }
             }
             val tracker = engine ?: return
-            val aligned = heading?.let { direction ->
+            val aligned = heading?.takeIf { now - headingAt < 2500 }?.let { direction ->
                 qibla?.let { target -> QiblaGeometry.offset(direction, target) < 23 }
             } == true
             if (closeSajda.observe(elapsed, floor && tracker.expectsSajdaEnd && now >= mutedUntil &&
@@ -166,8 +176,14 @@ class PrayerSession : Service(), SensorEventListener {
             val old = state.value
             val reading = tracker.measuredPartAt(elapsed)
             val clock = tracker.clock(elapsed)?.absolute(startedAt) ?: closingClock
-            if (clock != old.clock || reading != old.recitation || placementHint != old.placementHint) {
-                state.value = old.copy(clock = clock, recitation = reading, placementHint = placementHint)
+            val extension = tracker.extensionEvidence(elapsed)
+            if (clock != old.clock || reading != old.recitation || placementHint != old.placementHint ||
+                extension != old.extension) {
+                state.value = old.copy(clock = clock, recitation = reading, placementHint = placementHint, extension = extension)
+            }
+            if (extension != old.extension) {
+                if (extension != null) log("شاهد تمدید · $extension", "voice")
+                notifyStatus()
             }
             val waiting = clock?.takeIf { it.deadline != null && now >= it.normalEnd }?.title
             if (waiting != waitingFor) {
@@ -192,9 +208,9 @@ class PrayerSession : Service(), SensorEventListener {
             tracker.endFinalSajda(elapsed)?.let { reason ->
                 val estimated = reason == "گذار زمانی"
                 log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else "detected")
-                playLocalCue(Melody.Rise, now, estimated)
+                playLocalCue(Melody.Rise, now, estimated, Cue.Sit)
                 closingClock = PrayerClock("تشهد و سلام", now, now + closingDuration)
-                state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock)
+                state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock, extension = null, transitionEvidence = reason)
                 handler.removeCallbacks(finishGrace)
                 handler.postDelayed(finishGrace, closingDuration)
                 notifyStatus()
@@ -337,9 +353,10 @@ class PrayerSession : Service(), SensorEventListener {
             }
             if (session.mode == SessionMode.Bluetooth && output == null) mute("پخش برقرار نشد. شمارش بی‌صداست.")
             val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
-            val strategy = VoiceMode.read(prefs.getString("voice-strategy", null), prefs.getBoolean("lab-transcript", false))
+            val strategy = VoiceMode.read(prefs.getString("voice-strategy", null))
             val matcher = if (useMic && strategy.samples) PersonalSpeech(storage).takeIf { it.ready } else null
-            if (useMic && Build.VERSION.SDK_INT >= 33 && strategy.transcript &&
+            val useTranscript = strategy.transcript || strategy.samples && matcher == null
+            if (useMic && Build.VERSION.SDK_INT >= 33 && useTranscript &&
                 android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
                 speech = LocalSpeech(this) { utterance, raw ->
                     if (request === session) {
@@ -358,7 +375,7 @@ class PrayerSession : Service(), SensorEventListener {
             if (useMic) {
                 log("شیوهٔ تشخیص صدا · ${strategy.title}", "start")
                 if (strategy.samples && matcher == null) log("نمونهٔ شخصی در دسترس نیست", "warn")
-                if (strategy.transcript && recognizer == null) log("گفتار عربی محلی در دسترس نیست", "warn")
+                if (useTranscript && recognizer == null) log("گفتار عربی محلی در دسترس نیست", "warn")
             }
             if (!session.autoPlacement) configureEngine(session, session.floor)
             val segment: ((Utterance) -> Unit)? = if (!wordsEnabled) null else { utterance ->
@@ -372,7 +389,7 @@ class PrayerSession : Service(), SensorEventListener {
                     }
                 }
             }
-            if (useMic) microphone = AcousticEvidence(segment) { acoustic ->
+            if (useMic) microphone = AcousticEvidence(segment, captureAllowed = { it >= mutedUntil }) { acoustic ->
                 handler.post {
                     if (request !== session) return@post
                     a = acoustic
@@ -435,6 +452,7 @@ class PrayerSession : Service(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent) {
         val a = event.values
         val now = SystemClock.elapsedRealtime()
+        if (a.isEmpty() || a.any { !it.isFinite() }) return
         when (event.sensor.type) {
             Sensor.TYPE_ROTATION_VECTOR -> {
                 if (event.accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE ||
@@ -444,26 +462,36 @@ class PrayerSession : Service(), SensorEventListener {
                     val matrix = FloatArray(9)
                     SensorManager.getRotationMatrixFromVector(matrix, a)
                     val azimuth = SensorManager.getOrientation(matrix, FloatArray(3))[0]
-                    heading = QiblaGeometry.normalize(Math.toDegrees(azimuth.toDouble()) + declination)
+                    val observed = QiblaGeometry.normalize(Math.toDegrees(azimuth.toDouble()) + declination)
+                    heading = heading?.let { previous ->
+                        QiblaGeometry.normalize(previous + (QiblaGeometry.normalize(observed - previous + 180) - 180) * .28)
+                    } ?: observed
+                    headingAt = now
                 }
             }
-            Sensor.TYPE_GYROSCOPE -> angularSpeed = sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2])
-            Sensor.TYPE_PROXIMITY -> proximity = a[0] < event.sensor.maximumRange
-            Sensor.TYPE_LIGHT -> lowLight = a[0] < 12
+            Sensor.TYPE_GYROSCOPE -> {
+                val speed = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+                if (speed < .18f) gyroNoise = .96f * gyroNoise + .04f * speed
+                val corrected = (speed - gyroNoise).coerceIn(0f, 8f)
+                angularSpeed = .57f * angularSpeed + .43f * corrected
+                gyroAt = now
+            }
+            Sensor.TYPE_PROXIMITY -> stableNear.offer(a[0] < event.sensor.maximumRange, now)
+            Sensor.TYPE_LIGHT -> stableLight.offer(a[0] < if (lowLight == true) 16 else 10, now)
             Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER -> {
                 lastMotion = now
                 if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
                     val gravity = sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2])
-                    accelMotion = .77f * accelMotion + .23f * kotlin.math.abs(gravity - 9.81f) / 2f
+                    accelMotion = .72f * accelMotion + .28f * ((kotlin.math.abs(gravity - 9.81f) - .18f) / 2f).coerceIn(0f, 3f)
                     latestAccelAt = now
                     if (sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) != null) return
                 }
-                val inPocket = proximity == true || lowLight == true
-                pocketSince = if (!inPocket) 0 else if (pocketSince == 0L) now else pocketSince
                 val v = Motion(a[0], a[1], a[2])
                 val last = current
-                val filtered = if (last != null && event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-                    Motion(last.x*.88f + v.x*.12f, last.y*.88f + v.y*.12f, last.z*.88f + v.z*.12f)
+                val alpha = if (event.sensor.type == Sensor.TYPE_GRAVITY) .34f else .16f
+                val filtered = if (last != null) {
+                    Motion(last.x + alpha * (v.x - last.x), last.y + alpha * (v.y - last.y),
+                        last.z + alpha * (v.z - last.z))
                 } else v
                 current = filtered
             }
@@ -485,7 +513,7 @@ class PrayerSession : Service(), SensorEventListener {
             acceptedMoves = guesses.size
             val previous = guesses.lastOrNull()
             state.value = state.value.copy(completed = tracker.completed, position = previous?.name ?: "جلسه آماده است",
-                expected = tracker.expected, trace = trace(floor, true), stage = previous?.stage ?: -1, clock = tracker.clock(now - startedAt)?.absolute(startedAt),
+                expected = tracker.expected, trace = trace(floor, true), stage = previous?.stage ?: -1, extension = null, transitionEvidence = "اصلاح دستی", clock = tracker.clock(now - startedAt)?.absolute(startedAt),
                 revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo)
             log("اصلاح دستی · بازگشت", "manual")
             notifyStatus()
@@ -505,6 +533,7 @@ class PrayerSession : Service(), SensorEventListener {
             guess.words.isNotBlank() -> guess.words
             else -> "حسگر"
         }
+        state.value = state.value.copy(transitionEvidence = evidence, extension = null)
         log("${guess.name} · $evidence", when {
             guess.timed -> "warn"
             guess.manual -> "manual"
@@ -528,29 +557,35 @@ class PrayerSession : Service(), SensorEventListener {
             4 -> Melody.Sit
             else -> Melody.Count
         }
-        if (!(phase == 0 && acceptedMoves == 1 && guess.words.isNotBlank())) {
-            playLocalCue(tone, now, guess.timed)
-        }
         val cue = when (phase) {
-            0 -> Cue.Stand.takeIf { tracker.completed > 0 && clips.containsKey(it) }
+            0 -> if (tracker.completed > 0) Cue.Stand else Cue.Takbir
             1 -> Cue.Bow
             2 -> Cue.Rise
             3 -> Cue.Sajda
             4 -> Cue.Sit
             else -> Cue.Sajda
         }
-        if (!guess.manual && !guess.timed && cue != null && session.prayer != "نافله") consider(cue, session.mode, now, guess)
+        playLocalCue(tone, now, guess.timed, cue)
+        if (!guess.manual && !guess.timed && session.prayer != "نافله") consider(cue, session.mode, now, guess)
         if (tracker.finalSajdaActive) state.value = state.value.copy(expected = "تشهد و سلام")
         notifyStatus()
     }
 
-    private fun playLocalCue(tone: Melody, now: Long, estimated: Boolean) {
+    private fun playLocalCue(tone: Melody, now: Long, estimated: Boolean, cue: Cue) {
         val player = melody ?: return
-        val recording = localTakbir
+        val recording = localTakbir?.let {
+            val storage = CueClips(this)
+            storage.input(cue) ?: when (cue) {
+                Cue.Rise -> storage.sample(PrayerWord.Rise)
+                Cue.Stand -> storage.sample(PrayerWord.Rising)
+                else -> null
+            } ?: it
+        }
         if (recording != null && (!estimated || takbirOnTiming)) {
             mutedUntil = now + recording.size * 1000L / rate + 350
             player.play(recording)
-            log(if (estimated) "پخش تکبیر · گذار زمانی" else "پخش تکبیر · گذار تأییدشده", "voice")
+            val phrase = if (recording !== localTakbir && cue in listOf(Cue.Rise, Cue.Stand)) cue.label else "تکبیر"
+            log("پخش $phrase · ${if (estimated) "گذار زمانی" else "گذار تأییدشده"}", "voice")
         } else if (!estimated) {
             mutedUntil = now + 680
             player.play(tone)
@@ -593,9 +628,12 @@ class PrayerSession : Service(), SensorEventListener {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
         val snapshot = state.value
+        val evidence = snapshot.extension?.let { "شاهد تمدید · $it" }
+            ?: snapshot.transitionEvidence?.let { "شاهد گذار · $it" }
         return Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_app)
             .setContentTitle("رکعت‌شمار · ${snapshot.prayer}")
-            .setContentText("رکعت کامل ${snapshot.completed} · ${snapshot.clock?.title ?: snapshot.recitation?.title ?: snapshot.position}")
+            .setContentText(evidence ?: "رکعت کامل ${snapshot.completed} · ${snapshot.clock?.title ?: snapshot.recitation?.title ?: snapshot.position}")
+            .setStyle(Notification.BigTextStyle().bigText(listOfNotNull(snapshot.position, evidence).joinToString("\n")))
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "قطع صدا", serviceAction(MUTE, 1)).build())
             .addAction(Notification.Action.Builder(null, "پایان جلسه", serviceAction(STOP, 2)).build())
@@ -649,7 +687,7 @@ class PrayerSession : Service(), SensorEventListener {
         }
         shutdown(stopMelody = !completed)
         state.value = state.value.copy(active = false, position = message, expected = "", microphone = false,
-            clock = null, recitation = null, callsQuiet = false, feedbackId = traceId.takeIf { session != null && (guesses.isNotEmpty() || frames.isNotEmpty()) })
+            clock = null, recitation = null, extension = null, callsQuiet = false, feedbackId = traceId.takeIf { session != null && (guesses.isNotEmpty() || frames.isNotEmpty()) })
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

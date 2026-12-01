@@ -48,6 +48,16 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private var wordSource = ""
     private val tasbih = ArrayDeque<Long>()
     private var protectUntil = 0L
+    private var holdReason: PrayerWord? = null
+    fun extensionEvidence(at: Long): String? =
+        holdReason?.title?.takeIf { at in transitionStart(window()) until protectUntil &&
+            (!finished || finalSajdaActive) }
+
+    private fun protect(end: Long, phrase: PrayerWord) {
+        protectUntil = maxOf(protectUntil, end + 1800)
+        holdReason = phrase
+    }
+
     private var lastSalawat = -10_000L
     private var hamdStarted = -1L
     private var surahStarted = -1L
@@ -58,6 +68,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         if (finished && !finalSajdaActive || end < endedAt || end < wordAt - 700) return
         val at = maxOf(endedAt, start)
         val dwell = at - endedAt
+        val inBow = phase == 2 && !finished
+        val inSajda = phase == 4 || phase == 0 && completed > 0
         when (phrase) {
             PrayerWord.Recitation -> {
                 if (phase == 0 && completed == 0) {
@@ -71,11 +83,15 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                     }
                 }
             }
+            PrayerWord.Qunut -> {
+                if (phase == 1 && completed == 1) protect(end, phrase)
+                return
+            }
             PrayerWord.Salawat -> {
                 // In a plausible current bow or prostration this extends the hold, not the sequence.
-                if (phase in 1..5 || phase == 0 && completed > 0) {
+                if (inBow || inSajda || phase == 1 && completed == 1) {
                     lastSalawat = end
-                    protectUntil = maxOf(protectUntil, end + 820)
+                    protect(end, phrase)
                 }
                 return
             }
@@ -85,9 +101,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                 tasbih.addLast(end - 2 * spacing)
                 tasbih.addLast(end - spacing)
                 tasbih.addLast(end)
-                if (phase in listOf(2, 4) || phase == 0 && completed > 0) {
-                    protectUntil = maxOf(protectUntil, end + 850)
-                }
+                if (inBow || inSajda) protect(end, phrase)
             }
             PrayerWord.Tasbih -> {
                 val prior = tasbih.lastOrNull()
@@ -95,13 +109,12 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                 if (prior != null && end - prior > 2800) tasbih.clear()
                 tasbih.addLast(end)
                 while (tasbih.isNotEmpty() && end - tasbih.first() > 6100) tasbih.removeFirst()
-                if (phase in listOf(2, 4) || phase == 0 && completed > 0) {
-                    protectUntil = maxOf(protectUntil, end + 850)
-                }
+                if (inBow || inSajda) protect(end, phrase)
             }
             PrayerWord.Bow, PrayerWord.Prostration -> {
-                if (phase in listOf(2, 4) || phase == 0 && completed > 0) {
-                    protectUntil = maxOf(protectUntil, end + 850)
+                if (phrase == PrayerWord.Bow && inBow || phrase == PrayerWord.Prostration && inSajda) {
+                    protect(end, phrase)
+                    return
                 }
             }
             else -> Unit
@@ -167,6 +180,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         wordSource = ""
         tasbih.clear()
         protectUntil = 0
+        holdReason = null
         lastSalawat = -10_000
         hamdStarted = -1
         surahStarted = -1
@@ -222,7 +236,18 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         return maxOf(limit, protectUntil.coerceAtMost(limit + 2600L))
     }
 
-    fun clock(at: Long): PrayerClock? {
+    private fun transitionStart(window: TimingWindow): Long {
+        if (finalSajdaActive) return endedAt + secondSajda() * 3 / 5
+        if (phase == 0 && completed > 0) return endedAt + secondSajda() * 3 / 5
+        return endedAt + ((readingEnd(window) - endedAt) * 3 / 5).coerceAtLeast(450)
+    }
+
+    fun clock(at: Long): PrayerClock? = clockForPhase(at)?.let { clock ->
+        if (clock.deadline == null) clock else clock.copy(
+            triggerFrom = transitionStart(window()).coerceIn(clock.start, clock.normalEnd))
+    }
+
+    private fun clockForPhase(at: Long): PrayerClock? {
         if (finished) return if (finalSajdaActive) finalSajdaClock() else null
         val window = window()
         val end = readingEnd(window)
@@ -275,8 +300,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     fun endFinalSajda(at: Long): String? {
         if (!finalSajdaActive) return null
         val clock = finalSajdaClock()
-        val takbir = word == PrayerWord.Takbir && at - wordAt in 0..2400 && wordAt >= clock.normalEnd
-        val silence = at - closeCueAt in 0..850 && closeCueAt >= clock.normalEnd && at >= protectUntil
+        val takbir = word == PrayerWord.Takbir && at - wordAt in 0..2400 && wordAt >= transitionStart(window())
+        val silence = at - closeCueAt in 0..850 && closeCueAt >= transitionStart(window()) && at >= protectUntil
         val result = when {
             takbir -> "تکبیر"
             silence -> "سکوت پس از ذکر نزدیک"
@@ -388,11 +413,13 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             else -> false
         }
         val salawatEnded = lastSalawat >= endedAt && now - protectUntil in 0..1100
+        val earlyGate = transitionStart(window)
+        val freshForPhase = wordAt >= earlyGate - 350
+        val contextWord = heard == PrayerWord.Rise && phase == 2 ||
+            (heard == PrayerWord.Rising || heard == PrayerWord.Recitation) && phase == 0 && completed > 0
         val explicit = opening && (heard == PrayerWord.Takbir || lexicalStart) ||
-            recovered || heard == PrayerWord.Rise && phase == 2 ||
-            heard == PrayerWord.Rising && phase == 0 && completed > 0
-        val minimum = if (opening && explicit) 0L else if (recovered) window.min * 4 / 5 else window.min
-        if (explicit && dwell >= minimum && future.isEmpty()) {
+            recovered || contextWord && freshForPhase
+        if (explicit && (opening || now >= earlyGate) && future.isEmpty()) {
             val label = when {
                 recovered && triple -> "سه سبحان‌الله · تأیید دیرهنگام"
                 recovered -> "${heard?.title} · تأیید دیرهنگام"
@@ -406,13 +433,14 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
         }
-        if (now < protectUntil && heard != PrayerWord.Takbir) {
+        val freshTakbir = heard == PrayerWord.Takbir && freshForPhase
+        if (now < protectUntil && !freshTakbir) {
             diagnostic = "ذکر ادامهٔ موضع را تأیید می‌کند"
             candidateAfter = null
             return null
         }
         val quietAfterSalawat = floor && stable && e.sound <= maxOf(.003f, e.noise * 1.65f) && e.voice < .22f
-        if (salawatEnded && phase in listOf(2, 4, 0) && !opening && dwell >= window.min &&
+        if (salawatEnded && phase in listOf(2, 4, 0) && !opening && now >= earlyGate &&
             (closeSajda || movement >= .32f || heard == PrayerWord.Takbir ||
                 quietAfterSalawat && dwell >= window.mean * 9 / 10)) {
             val guess = Guess(now, phase, stages[phase], .78f, movement, voice, timing,
@@ -421,11 +449,11 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
         }
-        val lexical = closeSajda || heard?.stages?.contains(phase) == true
-        if (lexical && heard == PrayerWord.Takbir && dwell >= window.min && future.isEmpty() &&
-            !opening && (floor && !moving || movement >= .25f || possibleQunut(now))) {
+        val lexical = closeSajda || freshTakbir || contextWord && freshForPhase
+        if (freshTakbir && now >= earlyGate && future.isEmpty() && !opening &&
+            (floor && !moving || movement >= .20f || stable && now - wordAt >= 420)) {
             val guess = Guess(now, phase, stages[phase], .80f, movement, .87f, timing,
-                false, pocket, words = "${heard.title} · $wordSource", dwell = dwell)
+                false, pocket, words = "${PrayerWord.Takbir.title} · $wordSource", dwell = dwell)
             diagnostic = ""
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
@@ -437,7 +465,10 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             (.81f * voice * voiceWeight + .16f * timing + rhythm + bonus)
         else (.70f * movement * motionWeight + .31f * voice * voiceWeight + .16f * timing + bonus + rhythm)
         val readiness = when {
-            dwell < window.min -> "حداقل مکث"
+            !opening && now < earlyGate -> "حداقل مکث"
+            !opening && dwell < window.mean && !lexical &&
+                (floor || movement < .62f || voice < .60f && !nearby) -> "منتظر قرینهٔ قوی‌تر برای گذار زودهنگام"
+            opening && dwell < window.min -> "حداقل مکث"
             opening && wordsEnabled -> "منتظر تکبیر یا بسم‌الله"
             floor && wordsEnabled && !lexical -> "قرینهٔ واژگانی برای تغییر کافی نیست"
             phase == 1 && completed == 1 && wordsEnabled && !lexical &&
@@ -485,7 +516,14 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         diagnostic = ""
         val accepted = Guess(now, phase, stages[phase], score.coerceAtMost(1f), movement, voice, timing,
-            repeated, pocket, words = if (closeSajda) "سکوت پس از ذکر نزدیک سجده" else if (heard != null) "${heard.title} · $wordSource" else "", dwell = dwell)
+            repeated, pocket, words = when {
+                closeSajda -> "سکوت پس از ذکر نزدیک سجده"
+                lexical && heard != null -> "${heard.title} · $wordSource"
+                movement >= .29f && voice >= .60f -> "حرکت و پالس گفتار"
+                movement >= .29f -> "تغییر زاویه و سکون"
+                voice > 0f -> "پالس گفتار"
+                else -> "پایداری حسگر حرکت"
+            }, dwell = dwell)
         future.clear()
         commit(Step(accepted, vector))
         return accepted

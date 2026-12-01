@@ -90,22 +90,24 @@ private fun level(pcm: ShortArray, offset: Int = 0, count: Int = pcm.size): Doub
 
 private val bands = intArrayOf(300, 450, 650, 900, 1250, 1750, 2450, 3400)
 private val window = DoubleArray(frameSize) { 0.5 - 0.5 * cos(2 * PI * it / (frameSize - 1)) }
-private val coefficients = bands.map { 2 * cos(2 * PI * it / rate) }
+private val coefficients = bands.map { band -> doubleArrayOf(.86, 1.0, 1.16).map { 2 * cos(2 * PI * band * it / rate) } }
 
 private fun spectrum(samples: ShortArray, offset: Int): DoubleArray {
     val vector = DoubleArray(bands.size) { band ->
-        val coefficient = coefficients[band]
-        var recent = 0.0
-        var before = 0.0
-        for (frame in 0 until frameSize) {
-            val value = samples[offset + frame] / 32768.0 * window[frame] + coefficient * recent - before
-            before = recent
-            recent = value
+        val energy = coefficients[band].sumOf { coefficient ->
+            var recent = 0.0
+            var before = 0.0
+            for (frame in 0 until frameSize) {
+                val value = samples[offset + frame] / 32768.0 * window[frame] + coefficient * recent - before
+                before = recent
+                recent = value
+            }
+            maxOf(0.0, recent * recent + before * before - coefficient * recent * before)
         }
-        ln(1e-7 + maxOf(0.0, recent * recent + before * before - coefficient * recent * before))
+        ln(1e-7 + energy)
     }
     val center = vector.average()
-    return DoubleArray(vector.size) { vector[it] - center }
+    return DoubleArray(vector.size) { (vector[it] - center).coerceIn(-7.0, 7.0) }
 }
 
 private fun speechFloor(pcm: ShortArray, size: Int = pcm.size): Double {
@@ -115,9 +117,12 @@ private fun speechFloor(pcm: ShortArray, size: Int = pcm.size): Double {
 }
 
 private fun features(pcm: ShortArray): List<DoubleArray> {
-    val threshold = speechFloor(pcm)
-    return (0..pcm.size - frameSize step frameSize)
-        .filter { level(pcm, it, frameSize) > threshold }
+    val starts = (0..pcm.size - frameSize step frameSize).toList()
+    val levels = starts.map { level(pcm, it, frameSize) }
+    val peak = levels.maxOrNull() ?: return emptyList()
+    if (peak < .0018) return emptyList()
+    val threshold = speechFloor(pcm).coerceIn(peak * .10, peak * .43)
+    return starts.filterIndexed { index, _ -> levels[index] > threshold }
         .map { spectrum(pcm, it) }
 }
 
@@ -125,9 +130,11 @@ private fun distance(first: List<DoubleArray>, second: List<DoubleArray>): Doubl
     if (first.size < 10 || second.size < 10 || first.size !in (second.size / 2)..(second.size * 2)) return Double.POSITIVE_INFINITY
     var previous = DoubleArray(second.size + 1) { Double.POSITIVE_INFINITY }
     previous[0] = 0.0
-    for (left in first) {
+    for ((index, left) in first.withIndex()) {
         val current = DoubleArray(second.size + 1) { Double.POSITIVE_INFINITY }
-        for (i in second.indices) {
+        val center = index * second.size / first.size
+        val radius = maxOf(6, second.size / 3)
+        for (i in maxOf(0, center - radius)..minOf(second.lastIndex, center + radius)) {
             val right = second[i]
             val cost = sqrt(left.indices.sumOf { (left[it] - right[it]).pow(2) } / left.size)
             current[i + 1] = cost + minOf(previous[i], previous[i + 1], current[i])
@@ -138,9 +145,16 @@ private fun distance(first: List<DoubleArray>, second: List<DoubleArray>): Doubl
 }
 
 internal class PersonalSpeech(clips: CueClips) {
-    private val templates = PrayerWord.samples.mapNotNull { word ->
-        (clips.sample(word) ?: if (word == PrayerWord.Takbir) clips.input(Cue.Takbir) else null)
-            ?.let { word to features(it) }
+    private val templates = PrayerWord.samples.flatMap { word ->
+        val recording = clips.sample(word)
+        val cues = when (word) {
+            PrayerWord.Takbir -> listOf(Cue.Takbir, Cue.Bow, Cue.Sajda, Cue.Sit)
+            PrayerWord.Rise -> listOf(Cue.Rise)
+            PrayerWord.Rising -> listOf(Cue.Stand)
+            else -> emptyList()
+        }
+        (listOfNotNull(recording) + cues.mapNotNull(clips::input))
+            .map { word to features(it) }.filter { it.second.size >= 10 }
     }
     val ready get() = templates.isNotEmpty()
 
@@ -148,10 +162,11 @@ internal class PersonalSpeech(clips: CueClips) {
         val pcm = ShortArray(bytes.size / 2)
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
         val heard = features(pcm)
-        val ranked = templates.map { (word, template) -> word to distance(heard, template) }.sortedBy { it.second }
+        val ranked = templates.groupBy({ it.first }, { distance(heard, it.second) })
+            .map { (word, scores) -> word to scores.min() }.sortedBy { it.second }
         val best = ranked.firstOrNull() ?: return null
         val margin = (ranked.getOrNull(1)?.second ?: Double.POSITIVE_INFINITY) - best.second
-        return best.first.takeIf { best.second < if (ranked.size == 1) 1.65 else 2.05 }
+        return best.first.takeIf { best.second < if (ranked.size == 1) 1.82 else 2.15 }
             ?.takeIf { margin > .24 }
     }
 }

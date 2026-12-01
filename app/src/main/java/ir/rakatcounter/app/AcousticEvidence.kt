@@ -3,6 +3,9 @@ package ir.rakatcounter.app
 import android.media.AudioRecord
 import android.os.SystemClock
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.*
 
@@ -10,7 +13,11 @@ internal data class Acoustic(val level: Float, val noise: Float, val voice: Floa
 
 internal data class Utterance(val pcm: ByteArray, val started: Long, val ended: Long)
 
-internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = null, private val update: (Acoustic) -> Unit) {
+internal class AcousticEvidence(
+    private val segment: ((Utterance) -> Unit)? = null,
+    private val captureAllowed: (Long) -> Boolean = { true },
+    private val update: (Acoustic) -> Unit
+) {
     @Volatile private var active = true
     fun stop() { active = false }
 
@@ -18,7 +25,7 @@ internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = nu
         val input = runCatching { createRecorder() }.getOrNull() ?: return@thread
         val frame = ShortArray(640)
         val history = ArrayDeque<Float>()
-        var floor = .006f
+        var floor = .0025f
         var envelope = 0f
         var voiceFrames = 0
         var strength = 0f
@@ -31,16 +38,41 @@ internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = nu
         var speechFrames = 0
         var speechStart = 0L
         var lastVoicedAt = 0L
+        val preroll = ArrayDeque<ShortArray>(3)
+        val worker = segment?.let {
+            ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2),
+                { task -> Thread(task, "speech-classification") }, ThreadPoolExecutor.DiscardOldestPolicy())
+        }
         val speech = if (segment != null) ByteArrayOutputStream() else null
+        fun ByteArrayOutputStream.append(samples: ShortArray) {
+            for (value in samples) {
+                write(value.toInt() and 255)
+                write(value.toInt() ushr 8 and 255)
+            }
+        }
         try {
             input.startRecording()
             while (active && input.read(frame, 0, frame.size, AudioRecord.READ_BLOCKING) == frame.size) {
                 index++
+                val frameEnd = SystemClock.elapsedRealtime()
+                if (!captureAllowed(frameEnd - 40)) {
+                    speech?.reset()
+                    preroll.clear()
+                    speechFrames = 0
+                    voiceFrames = 0
+                    gap = 6
+                    onset = true
+                    strength = 0f
+                    envelope *= .72f
+                    update(Acoustic(envelope, floor, 0f, 0f))
+                    continue
+                }
+                val dc = frame.average() / 32768.0
                 var power = 0.0
                 var slope = 0.0
                 for (i in 2 until frame.size step 2) {
-                    val x = frame[i] / 32768.0
-                    val d = x - frame[i-2] / 32768.0
+                    val x = frame[i] / 32768.0 - dc
+                    val d = x - (frame[i-2] / 32768.0 - dc)
                     power += x*x
                     slope += d*d
                 }
@@ -50,14 +82,14 @@ internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = nu
                 if (index % 5 == 0) floor = history.sorted()[(history.size - 1) / 5].coerceAtLeast(.0012f)
                 var harmonic = 0.0
                 bestLag = 0
-                if (rms > floor * 1.6 && power > 0 && slope / power < .83) {
-                    for (lag in 38..176 step 3) {
+                if (rms > floor * 1.32 && power > 0 && slope / power < 1.08) {
+                    for (lag in 34..190 step 3) {
                         var a = 0.0
                         var b = 0.0
                         var c = 0.0
-                        for (i in 176 until frame.size step 4) {
-                            val x = frame[i].toDouble()
-                            val y = frame[i-lag].toDouble()
+                        for (i in 192 until frame.size step 4) {
+                            val x = frame[i] / 32768.0 - dc
+                            val y = frame[i-lag] / 32768.0 - dc
                             a += x*y; b += x*x; c += y*y
                         }
                         if (b*c > 0) {
@@ -66,7 +98,7 @@ internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = nu
                         }
                     }
                 }
-                val voiced = harmonic > .54 && rms > max(.0025f, floor * 1.7f)
+                val voiced = harmonic > .52 && rms > max(.0018f, floor * 1.50f)
                 if (!voiced) {
                     gap++
                     if (gap >= 3) onset = true
@@ -79,19 +111,29 @@ internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = nu
                 }
                 if (speech != null && (voiced || speech.size() > 0)) {
                     if (voiced) {
-                        lastVoicedAt = SystemClock.elapsedRealtime()
-                        if (speechFrames++ == 0) speechStart = lastVoicedAt - 40
+                        lastVoicedAt = frameEnd
+                        if (speechFrames++ == 0) {
+                            speechStart = frameEnd - (preroll.size + 1) * 40L
+                            preroll.forEach { speech.append(it) }
+                            preroll.clear()
+                        }
                     }
-                    for (value in frame) { speech.write(value.toInt() and 255); speech.write(value.toInt() ushr 8 and 255) }
-                    if (gap >= 6 || speech.size() >= rate * 10) {
-                        if (speechFrames >= 5) segment?.invoke(Utterance(speech.toByteArray(), speechStart, lastVoicedAt))
+                    speech.append(frame)
+                    if (gap >= 5 || speech.size() >= rate * 8) {
+                        if (speechFrames >= 3 && lastVoicedAt - speechStart >= 180) {
+                            val utterance = Utterance(speech.toByteArray(), speechStart, lastVoicedAt)
+                            worker?.execute { if (active) segment?.invoke(utterance) }
+                        }
                         speech.reset()
                         speechFrames = 0
                     }
+                } else if (speech != null) {
+                    if (preroll.size == 3) preroll.removeFirst()
+                    preroll.addLast(frame.copyOf())
                 }
                 var peak = 0f
                 if (cooldown > 0) cooldown--
-                if (onset && voiceFrames >= 3 && cooldown == 0 && index >= 20) {
+                if (onset && voiceFrames >= 3 && cooldown == 0 && index >= 5) {
                     peak = strength
                     onset = false
                     cooldown = 10
@@ -100,10 +142,13 @@ internal class AcousticEvidence(private val segment: ((Utterance) -> Unit)? = nu
                 }
                 if (index - lastStart > 7) { voiceFrames = 0; strength = 0f }
                 envelope = max(rms, envelope * .82f)
-                update(Acoustic(envelope, floor, harmonic.toFloat(), peak, bestLag / 176f))
+                update(Acoustic(envelope, floor, harmonic.toFloat(), peak, bestLag / 190f))
             }
         } catch (_: RuntimeException) {
             // Motion remains available when the microphone is interrupted.
-        } finally { input.release() }
+        } finally {
+            worker?.shutdownNow()
+            input.release()
+        }
     }
 }

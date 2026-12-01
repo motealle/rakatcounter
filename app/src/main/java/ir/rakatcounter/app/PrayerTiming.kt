@@ -62,10 +62,10 @@ internal object PrayerTiming {
 
 internal data class PrayerClock(
     val title: String, val start: Long, val normalEnd: Long, val deadline: Long? = null,
-    val upcoming: List<String> = emptyList()
+    val upcoming: List<String> = emptyList(), val triggerFrom: Long? = null
 ) {
     fun absolute(origin: Long) = copy(start = origin + start, normalEnd = origin + normalEnd,
-        deadline = deadline?.plus(origin))
+        deadline = deadline?.plus(origin), triggerFrom = triggerFrom?.plus(origin))
 }
 
 internal enum class LearnedPosture(val title: String, val exitStage: Int, val interval: FirstInterval) {
