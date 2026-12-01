@@ -35,9 +35,12 @@ internal class PixelCamera(
     private var capture: CaptureRequest? = null
     private var nextAt = 0L
     private var orientation = 0
-    private val interval = 125L
+    private val interval = 100L
     companion object { const val unavailable = "قرینهٔ تصویر در دسترس نیست." }
     private val evidence = VisualEvidence()
+    fun markPose(pose: CameraPose) {
+        worker.post { if (!closed.get()) evidence.expect(pose, SystemClock.elapsedRealtime()) }
+    }
 
     @SuppressLint("MissingPermission")
     fun start() {
@@ -51,9 +54,7 @@ internal class PixelCamera(
                 val selected = lens.second[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
                     ?.getOutputSizes(ImageFormat.YUV_420_888)?.minByOrNull {
                         val area = it.width * it.height
-                        if (preview) {
-                            if (minOf(it.width, it.height) >= 480) area else 20_000_000 - area
-                        } else if (area >= 160 * 120) area else 10_000_000 + area
+                        if (minOf(it.width, it.height) >= 480) area else 20_000_000 - area
                     } ?: error("No YUV stream")
                 val input = ImageReader.newInstance(selected.width, selected.height, ImageFormat.YUV_420_888, 2)
                 reader = input
@@ -129,13 +130,28 @@ internal class PixelCamera(
                 if (now < nextAt || !isStillFacingUp()) return
                 nextAt = now + interval
                 val plane = image.planes[0]
-                val w = 32
-                val h = 24
+                val w = 120
+                val h = 90
                 val pixels = ByteArray(w * h)
                 val offset = plane.buffer.position()
+                val side = minOf(image.width, image.height)
+                val left = (image.width - side) / 2
+                val top = (image.height - side) / 2
                 for (y in 0 until h) for (x in 0 until w) {
-                    val column = (x * 2 + 1) * image.width / (w * 2)
-                    val row = (y * 2 + 1) * image.height / (h * 2)
+                    val dx = (x * 2 + 1) * side / (w * 2)
+                    val dy = (y * 2 + 1) * side / (h * 2)
+                    val column = left + when (orientation) {
+                        90 -> dy
+                        180 -> side - 1 - dx
+                        270 -> side - 1 - dy
+                        else -> dx
+                    }
+                    val row = top + when (orientation) {
+                        90 -> side - 1 - dx
+                        180 -> side - 1 - dy
+                        270 -> dx
+                        else -> dy
+                    }
                     pixels[y * w + x] = plane.buffer.get(offset + row * plane.rowStride + column * plane.pixelStride)
                 }
                 val bitmap = if (preview) previewFrame(image) else null
@@ -150,25 +166,17 @@ internal class PixelCamera(
         val cropY = (image.height - side) / 2
         val size = 500
         val colors = IntArray(size * size)
-        val (luma, u, v) = image.planes
+        val luma = image.planes[0]
         val columns = IntArray(size) { x -> cropX + x * side / size }
         val lumaOffset = luma.buffer.position()
-        val uOffset = u.buffer.position()
-        val vOffset = v.buffer.position()
         for (y in 0 until size) {
             val row = cropY + y * side / size
             val lumaRow = lumaOffset + row * luma.rowStride
-            val uRow = uOffset + row / 2 * u.rowStride
-            val vRow = vOffset + row / 2 * v.rowStride
             for (x in 0 until size) {
                 val column = columns[x]
-                val light = ((luma.buffer.get(lumaRow + column * luma.pixelStride).toInt() and 255) - 16).coerceAtLeast(0)
-                val blue = (u.buffer.get(uRow + column / 2 * u.pixelStride).toInt() and 255) - 128
-                val red = (v.buffer.get(vRow + column / 2 * v.pixelStride).toInt() and 255) - 128
-                val r = ((298 * light + 409 * red + 128) shr 8).coerceIn(0, 255)
-                val g = ((298 * light - 100 * blue - 208 * red + 128) shr 8).coerceIn(0, 255)
-                val b = ((298 * light + 516 * blue + 128) shr 8).coerceIn(0, 255)
-                colors[y * size + x] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+                val light = luma.buffer.get(lumaRow + column * luma.pixelStride).toInt() and 255
+                val gray = ((light - 124) * 1.34f + 124).toInt().coerceIn(0, 255)
+                colors[y * size + x] = 0xff000000.toInt() or (gray * 0x010101)
             }
         }
         val bitmap = Bitmap.createBitmap(colors, size, size, Bitmap.Config.ARGB_8888)

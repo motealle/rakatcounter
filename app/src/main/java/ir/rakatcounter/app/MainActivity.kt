@@ -49,6 +49,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -68,13 +73,14 @@ import androidx.compose.ui.unit.sp
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
-private val Ink = Color(0xFF111418)
-private val Panel = Color(0xFF20252B)
-private val Line = Color(0xFF39434B)
-private val Cream = Color(0xFFF2F6F8)
-private val Gold = Color(0xFF52E4D1)
-private val Muted = Color(0xFFB6C2CC)
-private val Mint = Color(0xFF8CEBDF)
+private var darkPalette by mutableStateOf(true)
+private val Ink get() = if (darkPalette) Color(0xFF111418) else Color(0xFFF0F4F6)
+private val Panel get() = if (darkPalette) Color(0xFF20252B) else Color(0xFFFFFFFF)
+private val Line get() = if (darkPalette) Color(0xFF39434B) else Color(0xFFC9D8DE)
+private val Cream get() = if (darkPalette) Color(0xFFF2F6F8) else Color(0xFF141E26)
+private val Gold get() = if (darkPalette) Color(0xFF52E4D1) else Color(0xFF006459)
+private val Muted get() = if (darkPalette) Color(0xFFB6C2CC) else Color(0xFF506572)
+private val Mint get() = if (darkPalette) Color(0xFF8CEBDF) else Color(0xFF087767)
 private val Sahel = FontFamily(Font(R.font.sahel), Font(R.font.sahel_bold, FontWeight.Bold))
 private val corners = RoundedCornerShape(26.dp)
 private val prayers = linkedMapOf("صبح" to 2, "ظهر" to 4, "عصر" to 4,
@@ -192,6 +198,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
     private var cameraEnabled by mutableStateOf(false)
     private var previewEnabled by mutableStateOf(false)
+    private var framed by mutableStateOf(false)
     private var cameraHint by mutableStateOf("")
     private var cameraPreview by mutableStateOf<android.graphics.Bitmap?>(null)
     private val wearable by lazy { isWearable() }
@@ -247,7 +254,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        darkPalette = preferences.getBoolean("dark-palette", true)
+        updateBars()
         sensors = getSystemService(SensorManager::class.java)
         pocket = preferences.getString("selected-pocket", null)?.takeIf { it in places } ?: places.first()
         floor = preferences.getBoolean("lab-floor", false)
@@ -305,6 +313,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         latestTimed = session.trace?.guesses?.lastOrNull()?.timed == true
                         liveLines = session.lines
                         placementHint = session.placementHint
+                        framed = session.framed
                         cameraHint = session.cameraHint
                         cameraPreview = session.cameraPreview
                         callsQuiet = session.callsQuiet
@@ -329,8 +338,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                MaterialTheme(colorScheme = darkColorScheme(primary = Gold, onPrimary = Ink,
-                    surface = Panel, onSurface = Cream, background = Ink, onBackground = Cream),
+                val palette = if (darkPalette) darkColorScheme(primary = Gold, onPrimary = Ink,
+                    surface = Panel, onSurface = Cream, background = Ink, onBackground = Cream)
+                    else lightColorScheme(primary = Gold, onPrimary = Color.White, surface = Panel,
+                        onSurface = Cream, background = Ink, onBackground = Cream)
+                MaterialTheme(colorScheme = palette,
                     typography = Typography(bodyLarge = TextStyle(fontFamily = Sahel, fontSize = 16.sp),
                         bodyMedium = TextStyle(fontFamily = Sahel, fontSize = 14.sp),
                         labelLarge = TextStyle(fontFamily = Sahel, fontWeight = FontWeight.Bold, fontSize = 14.sp))) {
@@ -675,7 +687,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 vertical = if (config.isScreenRound) 22.dp else 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Label("تشخیص با حرکت مچ", Muted, 11)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Label("تشخیص با حرکت مچ", Muted, 11)
+                    TextButton(onClick = ::toggleTheme) { Label(if (darkPalette) "☀" else "☾", Gold, 17) }
+                }
                 if (active) {
                     Label(rakatLabel, Gold, if (compact) 19 else 23, true)
                     Label(prayerClock?.title ?: position, Cream, 15, true, align = TextAlign.Center)
@@ -686,7 +701,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         TextButton(onClick = { command(PrayerSession.NEXT) }, enabled = completed < goal,
                             modifier = Modifier.weight(1f)) { Label("جلو", Gold, 13) }
                     }
-                    TextButton(onClick = ::finishSession) { Label("پایان جلسه", Gold, 13) }
+                    TextButton(onClick = ::finishSession) { Label("پایان نماز", Gold, 13) }
                 } else {
                     val options = prayers.keys.toList()
                     OutlinedButton(onClick = {
@@ -755,6 +770,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             })
     }
 
+    private fun updateBars() {
+        val transparent = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge(statusBarStyle = if (darkPalette) SystemBarStyle.dark(transparent)
+            else SystemBarStyle.light(transparent, transparent))
+    }
+
+    private fun toggleTheme() {
+        darkPalette = !darkPalette
+        preferences.edit().putBoolean("dark-palette", darkPalette).apply()
+        updateBars()
+    }
+
     @Composable
     private fun Screen() {
         if (wearable) { WearScreen(); return }
@@ -798,7 +825,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         BackHandler(tab != 0 && !active) { if (microphone) stopMicrophone(); tab = 0 }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            listOf(Color(0xFF252D35), Ink, Ink)))) {
+            listOf(if (darkPalette) Color(0xFF252D35) else Color(0xFFDCEEEF), Ink, Ink)))) {
             if (active && !demo) prayerClock?.let { WaitingGlow(it) }
             if (flash.value > 0f && takbirFlash.value == 0f && spokenFlash.value == 0f) {
                 val color = Color(0xFFFF901F)
@@ -833,6 +860,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label("رکعت‌شمار", Cream, 23, true)
                         Label("همراه نماز و تمرین", Muted, 13)
                     }
+                    IconButton(onClick = ::toggleTheme, modifier = Modifier.semantics {
+                        contentDescription = if (darkPalette) "تم روشن" else "تم تیره"
+                    }) { Label(if (darkPalette) "☀" else "☾", Gold, 24) }
                     Surface(shape = CircleShape, color = Panel) {
                         Label("نسخهٔ ${fa(getString(R.string.snapshot_number))}", Gold, 12, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     }
@@ -916,7 +946,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     drawArc(color, -90f, 360f * progress, false,
                         Offset(inset, inset), Size(edge, edge), style = Stroke(2.dp.toPx()))
                 }
-                Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(58.dp))
+                AnimatedContent(targetState = icon, transitionSpec = {
+                    (fadeIn(tween(190)) + scaleIn(tween(250), initialScale = .72f))
+                        .togetherWith(fadeOut(tween(140)))
+                }, label = "prayer posture") { pose ->
+                    Image(painterResource(pose), contentDescription = null, modifier = Modifier.size(58.dp))
+                }
             }
             Label(clock.title, color, 12, true, align = TextAlign.Center)
         }
@@ -967,7 +1002,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun Counter() {
         if (active && !demo) {
             PanelCard {
-                val icon = when (stage) {
+                val icon = if (prayerClock?.title == "قنوت") R.drawable.pose_qunut else when (stage) {
                     1 -> R.drawable.pose_ruku
                     3, 5 -> if (position == "تشهد و سلام") R.drawable.pose_quud else R.drawable.pose_sajda
                     4 -> R.drawable.pose_quud
@@ -979,9 +1014,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label(position, Cream, 29, true)
                         Label("$rakatLabel · $prayer", Gold, 17, true)
                     }
+                    cameraPreview?.let { FramedCamera(it, Modifier.size(78.dp)) }
                     val clock = prayerClock
                     if (clock != null) PrayerPie(clock, icon, Modifier.size(88.dp))
                     else Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
+                }
+                val poses = trace?.guesses.orEmpty()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val onSecondSajda = stage == 5 && position != "تشهد و سلام"
+                    PoseCount(R.drawable.pose_qiyam, "رکعت", (completed - if (onSecondSajda) 1 else 0).coerceAtLeast(0))
+                    PoseCount(R.drawable.pose_ruku, "رکوع", poses.count { it.stage == 2 })
+                    PoseCount(R.drawable.pose_sajda, "سجده", (poses.count { it.stage == 3 || it.stage == 5 } -
+                        if (stage == 3 || stage == 5 && position != "تشهد و سلام") 1 else 0).coerceAtLeast(0))
                 }
                 prayerClock?.let { UpcomingPrayerTimers(it) }
                 if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
@@ -1009,7 +1053,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 TextButton(onClick = { showPace = true }) {
                     Label("سرعت ${fa(paceText(detectedPace))}", Gold, 13)
                 }
-                TextButton(onClick = ::finishSession) { Label("پایان جلسه", Gold, 14) }
+                TextButton(onClick = ::finishSession) { Label("پایان نماز", Gold, 14) }
             }
             if (mode == SessionMode.Bluetooth) {
                 OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
@@ -1091,7 +1135,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { finishSession() }) {
-                Label("پایان جلسه", Gold, 14)
+                Label("پایان نماز", Gold, 14)
             }
         }
         if (log.isNotEmpty()) PanelCard {
@@ -1109,15 +1153,34 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
-    private fun CameraSessionPanel() {
-        PanelCard {
-            Label(cameraHint, Mint, 13)
-            cameraPreview?.let { frame ->
-                val image = remember(frame) { frame.asImageBitmap() }
-                Image(image, contentDescription = "پیش‌نمایش قرینهٔ تصویر",
-                    modifier = Modifier.width(112.dp).height(84.dp))
+    private fun PoseCount(icon: Int, title: String, count: Int) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(icon), null, modifier = Modifier.size(22.dp))
+            Label("$title ${fa(count)}", Muted, 11)
+        }
+    }
+
+    @Composable
+    private fun FramedCamera(bitmap: android.graphics.Bitmap, modifier: Modifier) {
+        val image = remember(bitmap) { bitmap.asImageBitmap() }
+        val glow = if (framed) Color(0xFF5AF79C) else Color(0xFF71DCA3)
+        Box(modifier.clip(CircleShape).border(2.dp, glow, CircleShape)) {
+            Image(image, contentDescription = "تصویر زندهٔ دوربین جلو", modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop)
+            Canvas(Modifier.matchParentSize()) {
+                val center = Offset(size.width * .5f, size.height * .44f)
+                drawCircle(glow.copy(alpha = .31f), size.minDimension * .093f, center)
+                drawOval(glow.copy(alpha = .24f), Offset(size.width * .35f, size.height * .54f),
+                    Size(size.width * .30f, size.height * .26f))
+                drawOval(glow.copy(alpha = .68f), Offset(size.width * .30f, size.height * .19f),
+                    Size(size.width * .40f, size.height * .66f), style = Stroke(1.6.dp.toPx()))
             }
         }
+    }
+
+    @Composable
+    private fun CameraSessionPanel() {
+        Label(cameraHint, Mint, 13)
     }
 
     @Composable
@@ -1736,10 +1799,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 if (testCamera == null) startCameraTest() else stopCameraTest()
             }
             testFrame?.let { frame ->
-                val image = remember(frame) { frame.asImageBitmap() }
-                Image(image, contentDescription = "تصویر زندهٔ دوربین جلو",
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                        .clip(RoundedCornerShape(15.dp)), contentScale = ContentScale.Fit)
+                FramedCamera(frame, Modifier.fillMaxWidth(.77f).aspectRatio(1f).align(Alignment.CenterHorizontally))
+                Label("گوشی را کمی به سمت خود مایل کنید تا در قیام، بدن داخل هالهٔ سبز باشد.", Muted, 13)
             }
             if (testStatus.isNotBlank()) Label(testStatus, Mint, 13)
         }

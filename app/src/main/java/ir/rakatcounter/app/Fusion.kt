@@ -47,7 +47,24 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private var candidatePhase = -1
     var diagnostic = ""
         private set
-    private data class Step(val guess: Guess, val vector: Motion?, val cueAt: Long? = null)
+    private data class ReadingState(val elapsed: Long, val hamd: Long, val surah: Long, val qunut: Long)
+    private data class Step(val guess: Guess, val vector: Motion?, val cueAt: Long? = null,
+        val reading: ReadingState? = null)
+    private var currentVision: VisualCue? = null
+    private var videoHold = false
+
+    private fun cameraReading(pose: CameraPose, at: Long, confidence: Float = .82f): Boolean =
+        floor && currentVision?.let { at - it.at in 0..550 && it.sees(pose, confidence) } == true
+
+    private fun cameraVeto(at: Long): Boolean {
+        if (!floor || phase == 0 && completed == 0 && !finished) return false
+        val current = when {
+            finished -> CameraPose.Sajda
+            secondStanding && cameraReading(CameraPose.Qunut, at, .79f) -> CameraPose.Qunut
+            else -> CameraPose.fromStage((phase + 5) % 6)
+        }
+        return cameraReading(current, at, .88f) && (currentVision?.stableFor ?: 0L) >= 680
+    }
     private val past = mutableListOf<Step>()
     private val future = ArrayDeque<Step>()
     private val peaks = ArrayDeque<Pair<Long, Float>>()
@@ -166,6 +183,12 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         past.forEach { entry -> entry.vector?.let { references[entry.guess.stage] = it } }
         settled = past.lastOrNull { it.vector != null }?.vector
         reset(at)
+        step.reading?.let { saved ->
+            endedAt = at - saved.elapsed
+            hamdStarted = saved.hamd.takeIf { it >= 0 }?.plus(endedAt) ?: -1
+            surahStarted = saved.surah.takeIf { it >= 0 }?.plus(endedAt) ?: -1
+            qunutStarted = saved.qunut.takeIf { it >= 0 }?.plus(endedAt) ?: -1
+        }
         rebase = true
         heldUntil = at + 4200
         return step.guess
@@ -178,7 +201,13 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             phase != 0 && !secondStanding) {
             pace.observe(phase, baseWindow().mean, cueTime - previousCue)
         }
-        past.add(item)
+        val reading = if (phase == 1) ReadingState(
+            (item.guess.elapsed - endedAt).coerceAtLeast(0),
+            if (hamdStarted >= 0) hamdStarted - endedAt else -1,
+            if (surahStarted >= 0) surahStarted - endedAt else -1,
+            if (qunutStarted >= 0) qunutStarted - endedAt else -1
+        ) else null
+        past.add(item.copy(reading = reading))
         if (item.vector != null && !floor) {
             settled = item.vector
             val prior = references[phase]
@@ -193,6 +222,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun reset(at: Long) {
         finalSajdaDone = false
+        currentVision = null
+        videoHold = false
         endedAt = at
         paceChangedInPhase = false
         movedAt = -1
@@ -352,12 +383,19 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             maxOf(limit, protectUntil.coerceAtMost(limit + scaled(2600L))), listOf("تشهد و سلام"))
     }
 
-    fun endFinalSajda(at: Long): String? {
+    fun endFinalSajda(at: Long, cue: VisualCue? = null): String? {
         if (!finalSajdaActive) return null
+        currentVision = cue
+        if (cameraVeto(at)) {
+            diagnostic = "وتوی تصویر · سجده ادامه دارد"
+            return null
+        }
         val clock = finalSajdaClock()
         val takbir = word == PrayerWord.Takbir && at - wordAt in 0..2400 && wordAt >= namedTransitionStart(window())
         val silence = at - closeCueAt in 0..850 && closeCueAt >= transitionStart(window()) && at >= protectUntil
         val result = when {
+            at - endedAt >= scaled(1100) && cameraReading(CameraPose.Sit, at) &&
+                (currentVision?.changedAt ?: 0) > endedAt -> "پایان سجده با تصویر"
             takbir -> "تکبیر"
             silence -> "سکوت پس از ذکر نزدیک"
             at >= requireNotNull(clock.deadline) -> "گذار زمانی"
@@ -401,7 +439,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         if (finished || at < heldUntil) return null
         val window = window()
         val dwell = at - endedAt
-        if (at < fallbackDeadline(window)) return null
+        if (at < fallbackDeadline(window) || cameraVeto(at) || videoHold &&
+            currentVision?.let { at - it.at in 0..550 } == true) return null
         val guess = Guess(at, phase, stages[phase], 0f, 0f, 0f, window.weight(dwell),
             false, false, dwell = dwell, timed = true, pace = speed)
         diagnostic = ""
@@ -413,6 +452,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     fun update(e: Evidence, vector: Motion?): Guess? {
         val now = e.elapsed
         if (finished) return null
+        currentVision = e.visual
+        videoHold = false
         if (now - previousElapsed > 900) {
             quietAt = -1
             movedAt = -1
@@ -460,6 +501,36 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         val window = window()
         val timing = window.weight(dwell)
+        val visualPose = e.visual
+        val imageChanged = floor && visualPose != null && visualPose.changedAt > endedAt &&
+            now - visualPose.changedAt in 0..2300 && !moving
+        if (secondStanding && imageChanged && qunutStarted < 0 && now >= earliestBowAfterReading(window) &&
+            cameraReading(CameraPose.Qunut, now, .78f) && (visualPose?.stableFor ?: 0) >= 660) {
+            qunutStarted = now
+            protect(now, PrayerWord.Qunut)
+        }
+        if (!opening && future.isEmpty() && imageChanged && dwell >= scaled(1100) &&
+            (phase != 1 || if (secondStanding) now >= earliestBowAfterReading(window)
+                else dwell >= (readingEnd(window) - endedAt) / 3)) {
+            val nextPose = CameraPose.fromStage(phase)
+            if (cameraReading(nextPose, now, .83f)) {
+                val guess = Guess(now, phase, stages[phase], .86f, movement, voice, timing,
+                    false, pocket, words = "تصویر · ${nextPose.title}", dwell = dwell, pace = speed)
+                diagnostic = ""
+                commit(Step(guess, vector.takeIf { !floor && movement >= .34f }))
+                return guess
+            }
+        }
+        if (!opening && cameraVeto(now)) {
+            diagnostic = "وتوی تصویر · وضعیت فعلی ادامه دارد"
+            candidateAfter = null
+            return null
+        }
+        if (!opening && imageChanged && visualPose?.usable == true && visualPose.stableFor < 300) {
+            videoHold = true
+            diagnostic = "منتظر تثبیت تصویر"
+            return null
+        }
         val heard = word?.takeIf { now - wordAt in 0..(if (opening) 9500L else 2400L) }
         val triple = tasbih.size >= 3 && now - tasbih.last() in 0..2200
         val recovered = when (phase) {

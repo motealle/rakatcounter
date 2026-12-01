@@ -61,7 +61,7 @@ internal data class SessionView(
     val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
     val clock: PrayerClock? = null, val recitation: FirstInterval? = null,
     val extension: String? = null, val transitionEvidence: String? = null, val speed: Int = 100,
-    val cameraHint: String = "", val cameraPreview: Bitmap? = null,
+    val cameraHint: String = "", val cameraPreview: Bitmap? = null, val framed: Boolean = false,
     val takbirAt: Long = 0, val spokenNotice: SpokenNotice? = null,
     val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
 )
@@ -169,7 +169,7 @@ class PrayerSession : Service(), SensorEventListener {
             proximity = stableNear.read(now)
             lowLight = stableLight.read(now)
             pocketSince = if (proximity != true && lowLight != true) 0 else if (pocketSince == 0L) now else pocketSince
-            val detected = placement.observe(elapsed, vector, motion, state.value.speed)
+            val detected = placement.observe(elapsed, vector, motion, state.value.speed, canUseCamera)
             if (engine == null) {
                 if (detected != null) configureEngine(session, detected)
                 if (engine == null) {
@@ -225,6 +225,7 @@ class PrayerSession : Service(), SensorEventListener {
             }
             val qunut = tracker.isQunutActive(elapsed)
             if (qunut && !qunutActive) {
+                if (vision?.pose == CameraPose.Qunut) cameraProbe?.markPose(CameraPose.Qunut)
                 log("قنوت · منتظر تکبیر پایان قنوت یا ذکر رکوع", "phase")
                 notifyStatus()
             }
@@ -234,10 +235,10 @@ class PrayerSession : Service(), SensorEventListener {
                 frames.add(sample)
                 if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(floor, true), diagnostic = tracker.diagnostic)
             }
-            tracker.endFinalSajda(elapsed)?.let { reason ->
+            tracker.endFinalSajda(elapsed, sample.visual)?.let { reason ->
                 val estimated = reason == "گذار زمانی"
                 log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else "detected")
-                playLocalCue(Melody.Rise, now, estimated, Cue.Sit)
+                playLocalCue(Melody.Rise, now, estimated, Cue.Sit, reason.contains("تصویر"))
                 val endingDuration = closingDuration.atPace(tracker.speed)
                 closingClock = PrayerClock("تشهد و سلام", now, now + endingDuration)
                 state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock, extension = null, transitionEvidence = reason)
@@ -526,19 +527,22 @@ class PrayerSession : Service(), SensorEventListener {
         val readyText = "قرینهٔ تصویر فعال"
         var cameraLabel = readyText
         cameraProbe = PixelCamera(this, session.preview, {
-            cameraStill && cameraZ > 7.5f
+            cameraStill && cameraZ > 6.3f
         }, { cue, bitmap ->
             handler.post {
                 if (request !== session) return@post
-                val cueElapsed = cue.copy(at = cue.at - startedAt)
+                val cueElapsed = cue.copy(at = cue.at - startedAt, changedAt = cue.changedAt - startedAt)
                 visualTooDark = !cue.usable
-                val previous = vision
-                if (!cue.usable || previous == null ||
-                    cueElapsed.at - previous.at > 850 || cue.motion >= previous.motion) vision = cueElapsed
-                val title = if (cue.usable) cameraLabel else "$cameraLabel · نور یا بافت ناکافی"
+                vision = cueElapsed
+                val title = when {
+                    !cue.framing -> "برای دقت بیشتر، گوشی را کمی مایل کنید تا بدن در هاله دیده شود."
+                    !cue.usable -> "$cameraLabel · نور یا بافت ناکافی"
+                    cue.pose != null && cue.stableFor >= 420 -> "تصویر · ${cue.pose.title}"
+                    else -> cameraLabel
+                }
                 val view = state.value
-                if (view.cameraHint != title || bitmap != null) {
-                    state.value = view.copy(cameraHint = title, cameraPreview = bitmap)
+                if (view.cameraHint != title || view.framed != cue.framing || bitmap != null) {
+                    state.value = view.copy(cameraHint = title, cameraPreview = bitmap, framed = cue.framing)
                 }
             }
         }, { label ->
@@ -549,7 +553,7 @@ class PrayerSession : Service(), SensorEventListener {
                     state.value = state.value.copy(cameraHint = label, cameraPreview = null)
                 }
             }
-        }).also { it.start() }
+        }).also { it.start(); it.markPose(CameraPose.Stand) }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -672,21 +676,26 @@ class PrayerSession : Service(), SensorEventListener {
             4 -> Cue.Sit
             else -> Cue.Sajda
         }
-        playLocalCue(tone, now, guess.timed, cue)
+        val cameraConfirmed = guess.words.startsWith("تصویر ·")
+        if (guess.manual || !guess.timed && guess.words.isNotBlank() && !cameraConfirmed) {
+            cameraProbe?.markPose(CameraPose.fromStage(phase))
+        }
+        playLocalCue(tone, now, guess.timed, cue, cameraConfirmed)
         if (!guess.manual && !guess.timed && session.prayer != "نافله") consider(cue, session.mode, now, guess)
         if (tracker.finalSajdaActive) state.value = state.value.copy(expected = "تشهد و سلام")
         notifyStatus()
     }
 
-    private fun playLocalCue(tone: Melody, now: Long, estimated: Boolean, cue: Cue) {
+    private fun playLocalCue(tone: Melody, now: Long, estimated: Boolean, cue: Cue, cameraConfirmed: Boolean = false) {
         val player = melody ?: return
         val recording = localTakbir?.let {
             val storage = CueClips(this)
+            val backup = if (cameraConfirmed) storage.sample(PrayerWord.Takbir) ?: storage.input(Cue.Takbir) else it
             storage.input(cue) ?: when (cue) {
                 Cue.Rise -> storage.sample(PrayerWord.Rise)
                 Cue.Stand -> storage.sample(PrayerWord.Rising)
                 else -> null
-            } ?: it
+            } ?: backup
         }
         if (recording != null && (!estimated || takbirOnTiming)) {
             val percent = state.value.speed.coerceAtLeast(100)
@@ -697,6 +706,7 @@ class PrayerSession : Service(), SensorEventListener {
         } else if (!estimated) {
             mutedUntil = now + 680
             player.play(tone)
+            if (cameraConfirmed) log("بوق گذار · تأیید تصویر", "voice")
         }
     }
 
@@ -746,7 +756,7 @@ class PrayerSession : Service(), SensorEventListener {
             .setStyle(Notification.BigTextStyle().bigText(listOfNotNull(snapshot.position, evidence).joinToString("\n")))
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "قطع صدا", serviceAction(MUTE, 1)).build())
-            .addAction(Notification.Action.Builder(null, "پایان جلسه", serviceAction(STOP, 2)).build())
+            .addAction(Notification.Action.Builder(null, "پایان نماز", serviceAction(STOP, 2)).build())
             .build()
     }
 

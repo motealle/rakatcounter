@@ -19,9 +19,9 @@ internal class PlacementLogic {
     var flatAndStill = false
         private set
 
-    fun observe(at: Long, vector: Motion?, motion: Float, percent: Int = 100): Boolean? {
+    fun observe(at: Long, vector: Motion?, motion: Float, percent: Int = 100, camera: Boolean = false): Boolean? {
         val norm = vector?.let { sqrt(it.x*it.x + it.y*it.y + it.z*it.z) } ?: 0f
-        val flat = vector != null && norm in 7.8f..11.8f && abs(vector.z) / norm >= .96
+        val flat = vector != null && norm in 7.8f..11.8f && (if (camera) vector.z / norm >= .75 else abs(vector.z) / norm >= .96)
         flatAndStill = flat && motion < .12f
         if (!flatAndStill) stableAt = -1L
         else if (stableAt < 0) stableAt = at

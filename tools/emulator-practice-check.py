@@ -54,7 +54,7 @@ for _ in range(5):
     press("حرکت بعدی")
 if lookup("۲" if version >= 16 else "۱") is None:
     raise RuntimeError("Five guided movements did not register one rakat")
-press("پایان جلسه")
+press("پایان نماز")
 print("Manual practice passed: one completed rakat after the second prostration")
 
 if version >= 5:
@@ -100,7 +100,7 @@ if version >= 5:
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")
     press("شمارش")
-    press("پایان جلسه")
+    press("پایان نماز")
     print("Live session correction and timeline passed")
 
     if version >= 7:
@@ -134,7 +134,7 @@ if version >= 5:
             during = adb("shell", "settings", "get", "global", "zen_mode").strip()
             if during != "1":
                 raise RuntimeError(f"Expected priority mode during the session, got {during}")
-            press("پایان جلسه")
+            press("پایان نماز")
             time.sleep(1.0)
             after = adb("shell", "settings", "get", "global", "zen_mode").strip()
             if after != before:
