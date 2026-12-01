@@ -131,6 +131,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var demoIndex = 0
     private var stage by mutableIntStateOf(-1)
     private var revision by mutableIntStateOf(0)
+    private var takbirAt by mutableLongStateOf(0)
+    private var spokenNotice by mutableStateOf<SpokenNotice?>(null)
     private var canUndo by mutableStateOf(false)
     private var canRedo by mutableStateOf(false)
     private var paceSetting by mutableStateOf(PaceSetting())
@@ -250,6 +252,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         session.trace?.let { trace = it }
                         stage = session.stage
                         revision = session.revision
+                        takbirAt = session.takbirAt
+                        spokenNotice = session.spokenNotice
                         canUndo = session.canUndo
                         canRedo = session.canRedo
                         speechText = session.speechText
@@ -651,6 +655,23 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun Screen() {
         if (showPace) PaceDialog()
         val flash = remember { Animatable(0f) }
+        val takbirFlash = remember { Animatable(0f) }
+        val spokenFlash = remember { Animatable(0f) }
+        LaunchedEffect(takbirAt) {
+            if (active && takbirAt > 0 && SystemClock.elapsedRealtime() - takbirAt in 0..1100) {
+                takbirFlash.snapTo(.76f)
+                delay(180)
+                takbirFlash.animateTo(0f, tween(640))
+            } else takbirFlash.snapTo(0f)
+        }
+        LaunchedEffect(spokenNotice) {
+            val notice = spokenNotice
+            if (active && notice != null && SystemClock.elapsedRealtime() - notice.receivedAt in 0..1100) {
+                spokenFlash.snapTo(.62f)
+                delay(140)
+                spokenFlash.animateTo(0f, tween(520))
+            } else spokenFlash.snapTo(0f)
+        }
         LaunchedEffect(revision) {
             if (revision > 0 && active && !latestManual) {
                 flash.snapTo(.44f)
@@ -674,11 +695,28 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
             listOf(Color(0xFF172A25), Ink, Ink)))) {
             if (active && !demo) prayerClock?.let { WaitingGlow(it) }
-            if (flash.value > 0f) {
+            if (flash.value > 0f && takbirFlash.value == 0f && spokenFlash.value == 0f) {
                 val color = Color(0xFFFF901F)
                 Box(Modifier.fillMaxSize().zIndex(1f).background(
                     Brush.verticalGradient(listOf(color.copy(alpha = flash.value), Color.Transparent,
                         color.copy(alpha = flash.value * .45f)))))
+            }
+            if (active && !demo) {
+                val green = takbirFlash.value > 0f
+                val notice = spokenNotice
+                val pulse = if (green) takbirFlash.value else spokenFlash.value
+                if (pulse > 0f && (green || notice != null)) {
+                    val color = if (green) Color(0xFF39F486) else Color(0xFF5BE3FF)
+                    Box(Modifier.fillMaxSize().zIndex(2f).background(Brush.verticalGradient(listOf(
+                        color.copy(alpha = pulse), Color.Transparent, color.copy(alpha = pulse * .55f))))) {
+                        Surface(modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 12.dp),
+                            color = Ink.copy(alpha = pulse), shape = CircleShape) {
+                            Label(if (green) "الله‌اکبر شنیده شد" else "شنیده شد · ${notice?.word?.title.orEmpty()}",
+                                color.copy(alpha = (pulse * 2).coerceAtMost(1f)), 15, true,
+                                Modifier.padding(horizontal = 15.dp, vertical = 7.dp))
+                        }
+                    }
+                }
             }
             Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 620.dp)
                 .align(Alignment.TopCenter).padding(horizontal = 20.dp)) {

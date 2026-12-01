@@ -72,6 +72,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private var lastSalawat = -10_000L
     private var hamdStarted = -1L
     private var surahStarted = -1L
+    private var qunutStarted = -1L
     private var lexicalStart = false
     val canUndo get() = past.isNotEmpty()
     val canRedo get() = future.isNotEmpty()
@@ -95,12 +96,15 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
                 }
             }
             PrayerWord.Qunut -> {
-                if (phase == 1 && completed == 1) protect(end, phrase)
+                if (secondStanding && at >= earliestBowAfterReading(window())) {
+                    if (qunutStarted < 0 && at < readingEnd(window())) qunutStarted = at
+                    protect(end, phrase)
+                }
                 return
             }
             PrayerWord.Salawat -> {
                 // In a plausible current bow or prostration this extends the hold, not the sequence.
-                if (inBow || inSajda || phase == 1 && completed == 1) {
+                if (inBow || inSajda || secondStanding) {
                     lastSalawat = end
                     protect(end, phrase)
                 }
@@ -170,7 +174,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val previousCue = past.lastOrNull()?.cueAt
         val cueTime = item.cueAt
         if (previousCue != null && cueTime != null && !paceChangedInPhase &&
-            phase != 0 && !(phase == 1 && completed == 1)) {
+            phase != 0 && !secondStanding) {
             pace.observe(phase, baseWindow().mean, cueTime - previousCue)
         }
         past.add(item)
@@ -203,6 +207,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         lastSalawat = -10_000
         hamdStarted = -1
         surahStarted = -1
+        qunutStarted = -1
         lexicalStart = false
         closeCueAt = -10000
     }
@@ -246,15 +251,30 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             .coerceAtMost(endedAt + window.mean + scaled(25_000L))
     }
 
+    private val secondStanding get() = phase == 1 && completed == 1 && !finished
+
+    private fun surahStart() = surahStarted.takeIf { it >= 0 }
+        ?: (maxOf(endedAt, hamdStarted) + duration(FirstInterval.Hamd))
+
+    private fun earliestBowAfterReading(window: TimingWindow) =
+        minOf(readingEnd(window), surahStart() + duration(FirstInterval.SecondSurah) * 3 / 5)
+
+    private fun qunutStart(window: TimingWindow) =
+        qunutStarted.takeIf { it >= 0 } ?: readingEnd(window)
+
+    private fun qunutDuration() = scaled(maxOf(18_000L, baseDuration(FirstInterval.SecondSurah) + 3000L))
+
+    private fun qunutEnd(window: TimingWindow) = qunutStart(window) + qunutDuration()
+
     private fun fallbackDeadline(window: TimingWindow): Long {
         val extra = when {
-            phase == 1 && completed == 1 -> 18_000L
+            secondStanding -> 6000L
             phase == 1 -> (baseWindow().mean / 6).coerceIn(4500L, 6500L)
             phase == 0 && completed == 0 -> 2800L
             phase == 0 && completed == 1 -> 3200L
             else -> (baseWindow().mean / 3).coerceIn(2000L, 3500L)
         }
-        val normalEnd = readingEnd(window)
+        val normalEnd = if (secondStanding) qunutEnd(window) else readingEnd(window)
         val slowReading = if (automaticSpeed && speed in 85..110 && phase == 1 && completed == 0 &&
             past.lastOrNull()?.cueAt != null) (7000L * speed / 100).coerceAtMost(window.mean / 5) else 0L
         val limit = maxOf(endedAt + window.min + scaled(750), normalEnd + scaled(extra) + slowReading) +
@@ -263,6 +283,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     }
 
     private fun transitionStart(window: TimingWindow): Long {
+        if (secondStanding) return qunutStart(window) + qunutDuration() * 3 / 5
         if (finalSajdaActive) return endedAt + secondSajda() * 3 / 5
         if (phase == 0 && completed > 0) return endedAt + secondSajda() * 3 / 5
         return endedAt + ((readingEnd(window) - endedAt) * 3 / 5).coerceAtLeast(450)
@@ -270,7 +291,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun namedTransitionStart(window: TimingWindow): Long {
         val regular = transitionStart(window)
-        return if (automaticSpeed && future.isEmpty()) endedAt + (regular - endedAt) * speed / 200
+        return if (automaticSpeed && !secondStanding && future.isEmpty()) endedAt + (regular - endedAt) * speed / 200
             else regular
     }
 
@@ -295,14 +316,15 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         if (phase == 1 && completed in 0..1) {
             val hamdStart = maxOf(endedAt, hamdStarted)
-            val surahStart = surahStarted.takeIf { it >= 0 } ?: (hamdStart + duration(FirstInterval.Hamd))
-            if (at < surahStart) return PrayerClock("حمد", hamdStart, surahStart, upcoming =
-                listOf("سوره", if (completed == 1) "قنوت" else "رکوع"))
-            if (completed == 1 && at >= end) {
-                return PrayerClock("قنوت احتمالی", end, end + scaled(12_000L), deadline, following)
+            val surah = surahStart()
+            if (at < surah) return PrayerClock("حمد", hamdStart, surah, upcoming =
+                listOf("سوره", if (secondStanding) "قنوت" else "رکوع"))
+            if (secondStanding) {
+                val qunut = qunutStart(window)
+                if (at >= qunut) return PrayerClock("قنوت", qunut, qunutEnd(window), deadline, following)
+                return PrayerClock("سوره", surah, qunut, upcoming = listOf("قنوت", "رکوع"))
             }
-            return PrayerClock("سوره", surahStart, end, deadline,
-                if (completed == 1) listOf("قنوت", "رکوع") else following)
+            return PrayerClock("سوره", surah, end, deadline, following)
         }
         if (phase == 0 && completed in 1..2) {
             val sajdaEnd = endedAt + secondSajda()
@@ -345,7 +367,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     }
 
     fun measuredPartAt(at: Long): FirstInterval? = when {
-        first.isEmpty() || finished -> null
+        first.isEmpty() || finished || isQunutActive(at) -> null
         phase == 1 && completed in 0..1 ->
             if (surahStarted < 0 && at - maxOf(endedAt, hamdStarted) < duration(FirstInterval.Hamd)) FirstInterval.Hamd
             else if (completed == 0) FirstInterval.Tawhid else FirstInterval.SecondSurah
@@ -366,8 +388,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         while (peaks.isNotEmpty() && at - peaks.first().first > 4400) peaks.removeFirst()
     }
 
-    fun possibleQunut(at: Long) = !finished && phase == 1 && completed == 1 &&
-        at >= readingEnd(window())
+    fun isQunutActive(at: Long) = secondStanding && at >= qunutStart(window())
 
     fun recitationConfirmed(part: FirstInterval) = when (part) {
         FirstInterval.Hamd -> hamdStarted >= 0
@@ -440,7 +461,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val heard = word?.takeIf { now - wordAt in 0..(if (opening) 9500L else 2400L) }
         val triple = tasbih.size >= 3 && now - tasbih.last() in 0..2200
         val recovered = when (phase) {
-            1 -> heard == PrayerWord.Bow || triple
+            1 -> heard == PrayerWord.Bow || triple && !secondStanding
             3, 5 -> heard == PrayerWord.Prostration || triple
             else -> false
         }
@@ -448,13 +469,16 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val earlyGate = transitionStart(window)
         val namedGate = namedTransitionStart(window)
         val freshForPhase = wordAt >= namedGate - 230
+        val confirmedBowDuringQunut = secondStanding && heard == PrayerWord.Bow &&
+            wordAt >= earliestBowAfterReading(window)
         val contextWord = heard == PrayerWord.Rise && phase == 2 ||
             (heard == PrayerWord.Rising || heard == PrayerWord.Recitation) && phase == 0 && completed > 0
         val explicit = opening && (heard == PrayerWord.Takbir || lexicalStart) ||
             recovered || contextWord && freshForPhase
-        if (explicit && (opening || recovered && now >= earlyGate || contextWord && now >= namedGate) && future.isEmpty()) {
+        if ((confirmedBowDuringQunut || explicit &&
+                (opening || recovered && now >= earlyGate || contextWord && now >= namedGate)) && future.isEmpty()) {
             val label = when {
-                recovered && triple -> "سه سبحان‌الله · تأیید دیرهنگام"
+                recovered && triple && heard != PrayerWord.Bow -> "سه سبحان‌الله · تأیید دیرهنگام"
                 recovered -> "${heard?.title} · تأیید دیرهنگام"
                 lexicalStart -> PrayerWord.Recitation.title
                 else -> heard?.title.orEmpty()
@@ -505,8 +529,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             opening && dwell < window.min -> "حداقل مکث"
             opening && wordsEnabled -> "منتظر تکبیر یا بسم‌الله"
             floor && wordsEnabled && !lexical -> "قرینهٔ واژگانی برای تغییر کافی نیست"
-            phase == 1 && completed == 1 && wordsEnabled && !lexical &&
-                (floor || movement < .62f) -> "قنوت یا قرائت محتمل؛ منتظر تکبیر یا ذکر رکوع"
+            secondStanding && (now < qunutEnd(window) || wordsEnabled && !lexical &&
+                (floor || movement < .62f)) -> "منتظر تکبیر پایان قنوت یا ذکر رکوع"
             floor && voice < .65f -> "در انتظار پالس گفتار"
             floor && moving -> "گوشی در حال حرکت است"
             floor && (postureWords || repeated) && !lexical -> "ذکرِ موضع جاری"

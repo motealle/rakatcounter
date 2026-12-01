@@ -48,6 +48,8 @@ internal data class SessionLogLine(val elapsed: Long, val text: String, val kind
     }
 }
 
+internal data class SpokenNotice(val word: PrayerWord, val receivedAt: Long)
+
 internal data class SessionView(
     val active: Boolean = false, val prayer: String = "", val completed: Int = 0,
     val position: String = "", val expected: String = "", val output: String = "",
@@ -57,6 +59,7 @@ internal data class SessionView(
     val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
     val clock: PrayerClock? = null, val recitation: FirstInterval? = null,
     val extension: String? = null, val transitionEvidence: String? = null, val speed: Int = 100,
+    val takbirAt: Long = 0, val spokenNotice: SpokenNotice? = null,
     val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
 )
 
@@ -113,7 +116,7 @@ class PrayerSession : Service(), SensorEventListener {
     private data class Heard(val start: Long, val end: Long, val word: PrayerWord, val source: String)
     private val recentWords = ArrayDeque<Heard>()
     private var lastPulse: Pair<Long, Acoustic>? = null
-    private var possibleQunut = false
+    private var qunutActive = false
     private var closingClock: PrayerClock? = null
     private var waitingFor: String? = null
     private val finishGrace = Runnable { if (engine?.finished == true) finish(true, "جلسه کامل شد") }
@@ -201,9 +204,12 @@ class PrayerSession : Service(), SensorEventListener {
                 }
                 notifyStatus()
             }
-            val qunut = tracker.possibleQunut(elapsed)
-            if (qunut && !possibleQunut) log("قنوت محتمل · مهلت اضافی برای تکبیر یا ذکر رکوع", "warn")
-            possibleQunut = qunut
+            val qunut = tracker.isQunutActive(elapsed)
+            if (qunut && !qunutActive) {
+                log("قنوت · منتظر تکبیر پایان قنوت یا ذکر رکوع", "phase")
+                notifyStatus()
+            }
+            qunutActive = qunut
             if (elapsed - lastFrame >= 180) {
                 lastFrame = elapsed
                 frames.add(sample)
@@ -296,7 +302,7 @@ class PrayerSession : Service(), SensorEventListener {
         traceId = System.currentTimeMillis().toString()
         recentWords.clear()
         lastPulse = null
-        possibleQunut = false
+        qunutActive = false
         closingClock = null
         waitingFor = null
         wordsEnabled = false
@@ -434,8 +440,11 @@ class PrayerSession : Service(), SensorEventListener {
         if (duplicate) return
         recentWords.addLast(heard)
         if (recentWords.size > 24) recentWords.removeFirst()
-        val now = SystemClock.elapsedRealtime() - startedAt
-        val delayed = (now - heard.end).coerceAtLeast(0L)
+        val receivedAt = SystemClock.elapsedRealtime()
+        val previous = state.value
+        state.value = if (word == PrayerWord.Takbir) previous.copy(takbirAt = receivedAt)
+            else previous.copy(spokenNotice = SpokenNotice(word, receivedAt))
+        val delayed = (receivedAt - startedAt - heard.end).coerceAtLeast(0L)
         log("صدا · ${word.title} · $source · ثبت صدا در ${SessionLogLine(heard.end, "", "").formatted().trim()}",
             if (delayed > 2500) "warn" else "voice")
         engine?.speech(heard.start, heard.end, word, source)
