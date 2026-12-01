@@ -33,6 +33,20 @@ if version >= 13:
         raise RuntimeError("Could not switch back to automatic prayer pace")
     print("Prayer pace selector and 2× preset passed")
 
+if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm", "list", "features").splitlines():
+    adb("shell", "pm", "grant", "ir.rakatcounter.app", "android.permission.CAMERA")
+    press("حسگرها")
+    press("نمایش تصویر دوربین جلو")
+    for _ in range(6):
+        if lookup("تصویر زندهٔ دوربین جلو") is not None:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("The front camera test did not display a live frame")
+    press("توقف پیش‌نمایش")
+    press("شمارش")
+    print("Standalone front camera preview passed")
+
 if lookup("تمرین بدون حسگر") is None:
     adb("shell", "input", "swipe", "540", "1530", "540", "760", "350")
 press("تمرین بدون حسگر")
