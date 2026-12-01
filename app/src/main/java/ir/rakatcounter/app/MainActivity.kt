@@ -689,7 +689,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     else if (estimateLeft > 0) Label("تا زمان معمول · ${fa(estimateLeft.toString())} ثانیه", Muted, 13)
                 }
                 if (diagnostic.isNotBlank() && completed < goal) Label(diagnostic, Muted, 12)
-                if (transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
+                if (voiceMode.transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { command(PrayerSession.PREVIOUS) }, enabled = canUndo,
                         modifier = Modifier.weight(1f).heightIn(min = 60.dp)) { Label("عقب", Gold, 20, true) }

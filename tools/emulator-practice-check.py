@@ -1,9 +1,11 @@
+import os
 import re
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 
 layout = "/sdcard/rakatcounter-view.xml"
+version = int(os.environ.get("VERSION", "0"))
 
 def adb(*args):
     return subprocess.check_output(["adb", *args], text=True)
@@ -32,7 +34,7 @@ if lookup("۱") is None:
 press("پایان جلسه")
 print("Manual practice passed: one completed rakat after the second prostration")
 
-if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
+if version >= 5:
     app = "ir.rakatcounter.app"
     adb("shell", "pm", "grant", app, "android.permission.RECORD_AUDIO")
     adb("shell", "pm", "grant", app, "android.permission.POST_NOTIFICATIONS")
@@ -44,7 +46,7 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
     press("انجام دوباره")
     if lookup("قیام") is None and lookup("رکوع") is None:
         raise RuntimeError("Session control did not restore a posture")
-    if __import__("os").environ.get("VERSION") == "08":
+    if version >= 8:
         if lookup("لاگ زنده") is None:
             raise RuntimeError("The live text log did not appear")
         press("کپی")
@@ -55,7 +57,7 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
     press("پایان جلسه")
     print("Live session correction and timeline passed")
 
-    if __import__("os").environ.get("VERSION") in ("07", "08"):
+    if version >= 7:
         if lookup("این جلسه چطور بود؟") is None:
             raise RuntimeError("End of session did not show satisfaction prompt")
         press("فعلاً نه")
@@ -68,7 +70,7 @@ if __import__("os").environ.get("VERSION") in ("05", "06", "07", "08"):
         if lookup("سورهٔ حمد") is None:
             raise RuntimeError("First-rakat timing editor did not open")
         print("End-session satisfaction prompt and first-rakat editor passed")
-        if __import__("os").environ.get("VERSION") == "08":
+        if version >= 8:
             press("شروع اندازه‌گیری")
             time.sleep(1.0)
             press("توقف اندازه‌گیری")
