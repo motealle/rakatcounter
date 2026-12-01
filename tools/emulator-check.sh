@@ -51,6 +51,7 @@ for attempt in {1..15}; do
         adb exec-out screencap -p > diagnostics/emulator.png
         adb exec-out cat /sdcard/rakatcounter-view.xml > diagnostics/view.xml
         adb logcat -d -b crash -t 80
+        adb logcat -d -s PrayerPixelCamera:*
         exit 1
     fi
     sleep 1
