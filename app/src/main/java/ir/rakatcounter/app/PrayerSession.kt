@@ -108,7 +108,8 @@ class PrayerSession : Service(), SensorEventListener {
     private val finishGrace = Runnable { if (engine?.finished == true) finish(true, "جلسه کامل شد") }
     private var shadowCues = 0
     private var melody: MelodyPlayer? = null
-    private var recordedTakbir: ShortArray? = null
+    private var localTakbir: ShortArray? = null
+    private var takbirOnTiming = true
     private var acceptedMoves = 0
     private var voiceHits = 0
     private var startedAt = 0L
@@ -188,7 +189,9 @@ class PrayerSession : Service(), SensorEventListener {
                 if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(floor, true), diagnostic = tracker.diagnostic)
             }
             tracker.endFinalSajda(elapsed)?.let { reason ->
-                log("پایان سجدهٔ پایانی · $reason", if (reason == "گذار زمانی") "warn" else "detected")
+                val estimated = reason == "گذار زمانی"
+                log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else "detected")
+                playLocalCue(Melody.Rise, now, estimated)
                 closingClock = PrayerClock("تشهد و سلام", now, now + 45_000)
                 state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock)
                 handler.removeCallbacks(finishGrace)
@@ -272,8 +275,12 @@ class PrayerSession : Service(), SensorEventListener {
         if (session.mode == SessionMode.Silent && session.prayer != "نافله" &&
             getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("melody-enabled", true)) {
             melody = MelodyPlayer(this)
-            if (getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("session-takbir", false))
-                recordedTakbir = CueClips(this).let { it.sample(PrayerWord.Takbir) ?: it.input(Cue.Takbir) }
+            val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
+            takbirOnTiming = prefs.getBoolean("takbir-timed", true)
+            if (prefs.getBoolean("session-takbir", true)) {
+                localTakbir = CueClips(this).let { it.sample(PrayerWord.Takbir) ?: it.input(Cue.Takbir) }
+                    ?: bundledTakbir(this)
+            }
         }
         state.value = SessionView(active = true, prayer = session.prayer, position = "جلسه آماده است",
             expected = stages[0], mode = session.mode, microphone = useMic,
@@ -520,15 +527,8 @@ class PrayerSession : Service(), SensorEventListener {
             4 -> Melody.Sit
             else -> Melody.Count
         }
-        if (!guess.manual && !guess.timed && !(phase == 0 && acceptedMoves == 1 && guess.words.isNotBlank())) melody?.let { player ->
-            val recording = recordedTakbir
-            if (recording != null) {
-                mutedUntil = now + recording.size * 1000L / rate + 650
-                player.play(recording)
-            } else if (tone != null) {
-                mutedUntil = now + 680
-                player.play(tone)
-            }
+        if (!(phase == 0 && acceptedMoves == 1 && guess.words.isNotBlank())) {
+            playLocalCue(tone, now, guess.timed)
         }
         val cue = when (phase) {
             0 -> Cue.Stand.takeIf { tracker.completed > 0 && clips.containsKey(it) }
@@ -541,6 +541,19 @@ class PrayerSession : Service(), SensorEventListener {
         if (!guess.manual && !guess.timed && cue != null && session.prayer != "نافله") consider(cue, session.mode, now, guess)
         if (tracker.finalSajdaActive) state.value = state.value.copy(expected = "تشهد و سلام")
         notifyStatus()
+    }
+
+    private fun playLocalCue(tone: Melody, now: Long, estimated: Boolean) {
+        val player = melody ?: return
+        val recording = localTakbir
+        if (recording != null && (!estimated || takbirOnTiming)) {
+            mutedUntil = now + recording.size * 1000L / rate + 350
+            player.play(recording)
+            log(if (estimated) "پخش تکبیر · گذار زمانی" else "پخش تکبیر · گذار تأییدشده", "voice")
+        } else if (!estimated) {
+            mutedUntil = now + 680
+            player.play(tone)
+        }
     }
 
     private fun consider(cue: Cue, mode: SessionMode, now: Long, guess: Guess) {
@@ -643,7 +656,7 @@ class PrayerSession : Service(), SensorEventListener {
     private fun shutdown(stopMelody: Boolean = true) {
         if (stopMelody) melody?.stop()
         melody = null
-        recordedTakbir = null
+        localTakbir = null
         callQuiet?.restore()
         callQuiet = null
         request = null

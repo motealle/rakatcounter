@@ -37,6 +37,13 @@ internal enum class Melody(val label: String, val notes: List<Pair<Int, Int>>) {
     }
 }
 
+internal fun bundledTakbir(context: Context): ShortArray = context.resources.openRawResource(R.raw.takbir_default).use {
+    val bytes = it.readBytes()
+    ShortArray(bytes.size / 2).also { pcm ->
+        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
+    }
+}
+
 internal class MelodyPlayer(context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private var player: RoutedCueOutput? = null

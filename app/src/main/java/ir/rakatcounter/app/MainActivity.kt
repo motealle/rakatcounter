@@ -140,7 +140,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var prayerClock by mutableStateOf<PrayerClock?>(null)
     private var waitingForTrigger by mutableStateOf(false)
     private var sessionRatingId by mutableStateOf<String?>(null)
-    private var sessionTakbir by mutableStateOf(false)
+    private var sessionTakbir by mutableStateOf(true)
+    private var takbirOnTiming by mutableStateOf(true)
     private var diagnostic by mutableStateOf("")
     private var speechText by mutableStateOf("")
     private var voiceMode by mutableStateOf(VoiceMode.Samples)
@@ -234,7 +235,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         offset = preferences.getInt("time-offset", 0).coerceIn(-30, 30)
         refreshClips()
         beepEnabled = preferences.getBoolean("melody-enabled", true)
-        sessionTakbir = preferences.getBoolean("session-takbir", false)
+        sessionTakbir = preferences.getBoolean("session-takbir", true)
+        takbirOnTiming = preferences.getBoolean("takbir-timed", true)
         autoFeedback = preferences.getBoolean("feedback-auto", false)
         autoPrayer = preferences.getBoolean("auto-prayer", false)
         runCatching { FeedbackOutbox.schedule(this) }
@@ -1050,12 +1052,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         PanelCard {
             Label("تکبیر و تماس", Cream, 18, true)
             val take = remember(clipCount, sampleRevision, recordingWord) {
-                clips.sample(PrayerWord.Takbir) ?: clips.input(Cue.Takbir)
+                clips.sample(PrayerWord.Takbir) ?: clips.input(Cue.Takbir) ?: bundledTakbir(this@MainActivity)
             }
-            if (take != null && recording == null) TextButton(onClick = {
+            if (recording == null && recordingWord == null) TextButton(onClick = {
                 if (soundGuide == null) soundGuide = MelodyPlayer(this@MainActivity)
                 soundGuide?.play(take)
-            }) { Label("شنیدن تکبیر ذخیره‌شده", Gold, 14) }
+            }) { Label("شنیدن تکبیرِ گذار", Gold, 14) }
             if (takbirStatus.isNotBlank()) Label(takbirStatus, Muted, 13)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Switch(checked = quietCalls, modifier = Modifier.semantics {
@@ -1232,9 +1234,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     sessionTakbir = it
                     preferences.edit().putBoolean("session-takbir", it).apply()
                 })
-                Label("الله‌اکبر ضبط‌شده هنگام تغییر وضعیت", Cream, 13)
+                Label("پخش الله‌اکبر هنگام تغییر وضعیت", Cream, 13)
             }
-            if (sessionTakbir) Label("در بخش ضبط صدا، یک الله‌اکبر با لحن دلخواه ضبط کنید. در نبود فایل، ملودی پخش می‌شود.", Muted, 13)
+            if (sessionTakbir) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Switch(checked = takbirOnTiming, onCheckedChange = {
+                        takbirOnTiming = it
+                        preferences.edit().putBoolean("takbir-timed", it).apply()
+                    })
+                    Label("تکبیر در گذار تخمینی", Cream, 13)
+                }
+                Label("اگر تکبیر خودتان را ضبط کرده باشید، همان صدا پخش می‌شود.", Muted, 13)
+            }
             Label("فقط از بلندگوی گوشی و در حالت شمارش. نافله و آزمون خاموش صدا ندارند.", Muted, 13)
             TextButton(onClick = { showGuide = !showGuide }) {
                 Label(if (showGuide) "بستن راهنما" else "شنیدن نمونهٔ هر نشانه", Gold, 14)

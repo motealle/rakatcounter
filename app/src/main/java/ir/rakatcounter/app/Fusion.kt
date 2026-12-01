@@ -210,7 +210,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun fallbackDeadline(window: TimingWindow): Long {
         val extra = when {
-            phase == 0 && completed == 0 -> 4500L
+            phase == 0 && completed in 0..1 -> 4500L
             phase == 1 && completed == 1 -> maxOf(30_000L, window.mean / 2)
             phase == 1 -> maxOf(10_000L, window.mean / 4)
             window.mean >= 16_000L -> maxOf(6500L, window.mean / 4)
