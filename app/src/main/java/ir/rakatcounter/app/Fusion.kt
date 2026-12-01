@@ -430,7 +430,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             previousMove = now
             quietAt = -1
         } else if (quietAt < 0) quietAt = now
-        val stable = quietAt >= 0 && now - quietAt >= if (wrist) 540 else 430
+        val stable = quietAt >= 0 && now - quietAt >= (if (wrist) 540 else 430)
         if (now < heldUntil) return null
         if (!floor && rebase) {
             if (!stable || vector == null) return null
@@ -439,7 +439,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             movedAt = -1
         }
         val angle = if (vector != null) settled?.angle(vector) ?: 0f else 0f
-        val recentMove = movedAt >= 0 && now - previousMove <= 1600 && previousMove - movedAt >= if (wrist) 170 else 120
+        val recentMove = movedAt >= 0 && now - previousMove <= 1600 && previousMove - movedAt >= (if (wrist) 170 else 120)
         val reference = when (phase) { 2 -> references[0]; 5 -> references[3]; else -> references[phase] }
         val fit = if (reference != null && vector != null) (1f - reference.angle(vector) / 46f).coerceIn(0f, 1f) else .40f
         val pocket = !wrist && (e.near == true || e.dark == true)
@@ -499,7 +499,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             candidateAfter = null
             return null
         }
-        val visualAgreement = floor && !moving && now >= earlyGate && !secondStanding &&
+        val visualAgreement = floor && !moving && now >= earlyGate &&
+            (!secondStanding || now >= qunutEnd(window)) &&
             !opening && future.isEmpty() && voice >= .59f &&
             e.visual?.let { it.at > endedAt && now - it.at in 0..1200 &&
                 it.supports(phase) && peakedAt >= endedAt && abs(it.at - peakedAt) <= 950 } == true
