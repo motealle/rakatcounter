@@ -40,6 +40,15 @@ if os.environ.get("CHECK_REVIEW_MOSAIC") == "1":
     press("شمارش")
     print("Two-column snapshot mosaic and all three timeline labels passed")
 
+if version >= 24:
+    press("تنظیمات")
+    press("حالت جمع‌وجور")
+    if lookup("بازگشت") is None or lookup("پخش اذکار از بلندگوی گوشی") is None:
+        raise RuntimeError("Compact settings did not hide the detailed controls")
+    press("حالت جمع‌وجور")
+    press("شمارش")
+    print("Compact mode can be enabled and exited")
+
 if version >= 13:
     press("سرعت خودکار")
     press("نماز سریع ۲×")
@@ -79,7 +88,13 @@ if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm
         if lookup("لغو نمونه‌گیری") is None:
             raise RuntimeError("The guided pose calibration did not start")
         press("لغو نمونه‌گیری")
-        print("Four-pose guide start and cancel passed")
+        print("Guided pose sample start and cancel passed")
+    if version >= 24:
+        press("نمونه‌گیری صدا")
+        if lookup("نمونه‌گیری اذکار") is None or lookup("شروع ضبط") is None:
+            raise RuntimeError("The prayer audio sample recorder did not open")
+        press("بستن")
+        print("Prayer audio sample dialog passed")
     press("توقف پیش‌نمایش")
     press("شمارش")
     print("Standalone front camera preview passed")
