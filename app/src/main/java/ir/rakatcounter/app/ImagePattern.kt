@@ -11,18 +11,29 @@ internal class ImagePattern(samples: List<Pair<CameraPose, ByteArray>>, val cali
 
     fun match(luma: ByteArray): CameraPose? {
         if (templates.isEmpty()) return null
-        val views = shifts.mapNotNull { (x, y) -> describe(luma, x, y, calibrated) }
-        if (views.isEmpty()) return null
-        val ranked = templates.groupBy({ it.first }) { (_, sample) -> views.minOf { distance(it, sample) } }
-            .map { (pose, scores) -> pose to scores.min().toDouble() }.sortedBy { it.second }
-        val best = ranked.first()
-        val margin = (ranked.getOrNull(1)?.second ?: 1.0) - best.second
-        val support = templates.count { it.first == best.first }
-        return best.first.takeIf { best.second <= (if (support >= 2) .34 else .24) && margin >= if (calibrated) .055 else .075 }
+        fun rank(offsets: List<Pair<Int, Int>>): Pair<CameraPose, Float>? {
+            val views = offsets.mapNotNull { (x, y) ->
+                describe(luma, x, y, calibrated)?.let { it to ((abs(x) + abs(y)) * .0018f) }
+            }
+            if (views.isEmpty()) return null
+            val ranked = templates.groupBy({ it.first }) { (_, sample) ->
+                views.minOf { (view, penalty) -> distance(view, sample) + penalty }
+            }.map { (pose, scores) ->
+                val nearest = scores.min()
+                val agreement = scores.count { it <= nearest + .075f }
+                pose to (nearest - if (agreement >= 2) .018f else 0f)
+            }.sortedBy { it.second }
+            val best = ranked.first()
+            val margin = (ranked.getOrNull(1)?.second ?: 1f) - best.second
+            val limit = if (templates.count { it.first == best.first } >= 2) .34f else .24f
+            return best.takeIf { best.second <= limit && margin >= (if (calibrated) .055f else .075f) }
+        }
+        return (rank(shifts) ?: rank(shifts + diagonals))?.first
     }
 
     companion object {
         private val shifts = listOf(0 to 0, -4 to 0, 4 to 0, 0 to -4, 0 to 4)
+        private val diagonals = listOf(-4 to -4, -4 to 4, 4 to -4, 4 to 4)
         private const val cells = 36
         private const val bins = 4
 

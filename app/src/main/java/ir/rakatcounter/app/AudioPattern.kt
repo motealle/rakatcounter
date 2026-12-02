@@ -2,6 +2,41 @@ package ir.rakatcounter.app
 
 import kotlin.math.*
 
+internal data class Utterance(val pcm: ByteArray, val started: Long, val ended: Long) {
+    fun followedBy(next: Utterance): Utterance? {
+        val gap = next.started - ended
+        if (gap !in -180L..800L || next.ended - started > 8000 || next.ended <= ended) return null
+        val bridge = ((gap.coerceAtLeast(0) * 32).toInt() and -2)
+        val skip = ((-gap).coerceAtLeast(0) * 32).toInt().coerceAtMost(next.pcm.size)
+        return Utterance(pcm + ByteArray(bridge) + next.pcm.copyOfRange(skip, next.pcm.size), started, next.ended)
+    }
+}
+
+private const val recordingFrame = 320
+
+internal fun trimRecording(pcm: ShortArray, size: Int = pcm.size): ShortArray? {
+    val count = size.coerceIn(0, pcm.size) / recordingFrame
+    if (count < 10) return null
+    val levels = DoubleArray(count) { frame ->
+        var power = 0.0
+        for (i in frame * recordingFrame until (frame + 1) * recordingFrame) {
+            val value = pcm[i] / 32768.0
+            power += value * value
+        }
+        sqrt(power / recordingFrame)
+    }
+    val sorted = levels.sorted()
+    val peak = sorted[(count - 1) * 95 / 100]
+    if (peak < .0012) return null
+    val threshold = maxOf(.0008, sorted[count / 5] * 1.65, peak * .085).coerceAtMost(peak * .5)
+    val first = levels.indexOfFirst { it >= threshold }
+    val last = levels.indexOfLast { it >= threshold }
+    if (first < 0 || last - first < 8 || levels.count { it >= threshold } < 7) return null
+    val left = (first - 2).coerceAtLeast(0) * recordingFrame
+    val right = ((last + 3) * recordingFrame).coerceAtMost(size)
+    return pcm.copyOfRange(left, right).takeIf { it.size >= 3200 }
+}
+
 /** Compact log-mel cepstral features and duration-tolerant matching for local PCM samples. */
 internal object AudioPattern {
     private const val fft = 512
@@ -35,7 +70,7 @@ internal object AudioPattern {
             sqrt(sum / stride)
         }
         val peak = levels.max()
-        if (peak < .0018) return emptyList()
+        if (peak < .0012) return emptyList()
         val lower = levels.sorted()[frames / 5]
         val cutoff = maxOf(peak * .075, lower * 1.65, .0010).coerceAtMost(peak * .40)
         val start = levels.indexOfFirst { it >= cutoff }

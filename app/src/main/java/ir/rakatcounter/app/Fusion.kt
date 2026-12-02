@@ -549,7 +549,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private fun quickVisual(cue: VisualCue?, at: Long): Boolean =
         cue != null && cue.model == "نمونهٔ راهنما" && cue.usable && cue.confidence >= .86f &&
             cue.pose in listOf(CameraPose.Sajda, CameraPose.Sit, CameraPose.Stand) &&
-            cue.stableFor >= 245 && at - cue.at in 0..500
+            cue.stableFor >= 370 && at - cue.at in 0..500
 
     private fun visualTransition(now: Long): Guess? {
         val cue = currentVision
@@ -589,7 +589,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val afterTashahhud = middleSitAt < 0 || now - middleSitAt >= 11_000
         val canExit = afterTashahhud && (!thirdStanding || dwell >= 4500)
         val direct = raisedHands || seen == targetPose && canExit &&
-            (if (opening) started || reconciledOpen || startPulse else changed && dwell >= (if (fast) 290 else 650))
+            (if (opening) started || reconciledOpen || startPulse else changed && dwell >= (if (fast) 400 else 650))
         val strongAudio = canExit && audioMatches && (opening || dwell >= maxOf(1000L,
             baseWindow().mean.atPace(speed.coerceAtMost(125)) * 55 / 100)) &&
             !cameraVeto(now) && (seen == null || seen == targetPose)

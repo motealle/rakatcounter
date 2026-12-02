@@ -87,6 +87,8 @@ if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm
         press("نمونه‌گیری پنج موضع" if version >= 24 else "نمونه‌گیری چهار موضع")
         if lookup("لغو نمونه‌گیری") is None:
             raise RuntimeError("The guided pose calibration did not start")
+        if version >= 25:
+            press("شروع شمارش معکوس · ۸ ثانیه")
         press("لغو نمونه‌گیری")
         print("Guided pose sample start and cancel passed")
     if version >= 24:

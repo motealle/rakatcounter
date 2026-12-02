@@ -11,7 +11,6 @@ import kotlin.math.*
 
 internal data class Acoustic(val level: Float, val noise: Float, val voice: Float, val peak: Float, val timbre: Float = 0f)
 
-internal data class Utterance(val pcm: ByteArray, val started: Long, val ended: Long)
 
 internal class AcousticEvidence(
     private val segment: ((Utterance) -> Unit)? = null,
@@ -110,7 +109,8 @@ internal class AcousticEvidence(
                     voiceFrames++
                     strength = max(strength, (.43 + harmonic*.28 + ((rms/floor-2)/9).coerceIn(0f, .27f)).toFloat())
                 }
-                val audible = rms > max(.0016f, floor * 1.62f)
+                val audible = rms > max(.0011f, floor * 1.40f) ||
+                    speechFrames > 0 && rms > max(.0009f, floor * 1.18f)
                 if (speech != null && (audible || speech.size() > 0)) {
                     speechGap = if (audible) 0 else speechGap + 1
                     if (audible) {
@@ -122,9 +122,11 @@ internal class AcousticEvidence(
                         }
                     }
                     speech.append(frame)
-                    if (speechGap >= 6 || speech.size() >= rate * 16) {
+                    if (speechGap >= 4 || speech.size() >= rate * 16) {
                         if (speechFrames >= 3 && lastVoicedAt - speechStart >= 180) {
-                            val utterance = Utterance(speech.toByteArray(), speechStart, lastVoicedAt)
+                            val bytes = speech.toByteArray()
+                            val useful = (bytes.size - speechGap * frame.size * 2).coerceAtLeast(0)
+                            val utterance = Utterance(bytes.copyOf(useful), speechStart, lastVoicedAt)
                             worker?.execute { if (active) segment?.invoke(utterance) }
                         }
                         speech.reset()

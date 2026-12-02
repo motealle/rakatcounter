@@ -2132,14 +2132,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         probe.start()
     }
 
-    private fun startPoseCalibration() {
+    private fun startPoseCalibration(qunutOnly: Boolean = false) {
         if (testCamera == null || testFrame == null || calibrationSaving) return
         stopLabListening()
         poseStep = 0
-        poseCountdown = 3
+        poseCountdown = 0
         labNote = ""
-        poseCalibration = PoseCalibration(SystemClock.elapsedRealtime())
-        calibrationTone(Melody.Begin)
+        poseCalibration = PoseCalibration(qunutOnly)
     }
 
     private fun calibrationTone(tone: Melody) {
@@ -2153,7 +2152,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         training.offer(at, luma)
         if (training.index == before) return
         poseStep = training.index
-        poseCountdown = 3
+        poseCountdown = 0
         if (!training.complete) {
             calibrationTone(Melody.Sit)
             return
@@ -2164,11 +2163,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val camera = testCamera
         val samples = training.frames()
         thread(name = "validate-pose-calibration") {
-            val result = runCatching { PoseSamples(applicationContext).saveGuided(samples) }
+            val result = runCatching { PoseSamples(applicationContext).saveGuided(samples, training.qunutOnly) }
             runOnUiThread {
                 calibrationSaving = false
                 result.onSuccess { uncertain ->
-                    if (uncertain == null) {
+                    if (uncertain == null || uncertain == CameraPose.Qunut) {
                         calibrationReady = true
                         if (testCamera === camera && camera != null) {
                             camera.refreshPatterns()
@@ -2176,9 +2175,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             labItems = emptyList()
                             calibrationTone(Melody.Done)
                         }
-                        labNote = "پنج موضع ثبت شد. حالا با همین قاب حرکت‌ها را امتحان کنید."
+                        labNote = when {
+                            uncertain == CameraPose.Qunut && training.qunutOnly ->
+                                "قنوت از موضع‌های دیگر جدا نشد. زاویهٔ گوشی را کمی مایل کنید و قنوت را دوباره بگیرید."
+                            uncertain == CameraPose.Qunut ->
+                                "چهار موضع اصلی ذخیره شد. قنوت را می‌توانید جداگانه دوباره بگیرید."
+                            training.qunutOnly -> "نمونهٔ قنوت ذخیره شد."
+                            else -> "پنج موضع ثبت شد. حالا با همین قاب حرکت‌ها را امتحان کنید."
+                        }
                     } else {
-                        labNote = "نمونهٔ $uncertain از بقیه قابل تفکیک نبود. گوشی را کمی مایل کنید و دوباره بگیرید."
+                        labNote = "نمونهٔ ${uncertain.title} قابل تفکیک نبود. نمونه‌های قبلی حفظ شدند."
                     }
                 }.onFailure { labNote = "ذخیرهٔ نمونه‌ها انجام نشد." }
             }
@@ -2192,22 +2198,30 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (training == null) return@LaunchedEffect
             while (poseCalibration === training) {
                 val now = SystemClock.elapsedRealtime()
-                poseCountdown = training.remaining(now).toInt()
+                poseCountdown = if (training.armed) training.remaining(now).toInt() else 0
                 if (training.expired(now)) {
-                    poseCalibration = null
-                    labNote = "برای ${training.pose?.title.orEmpty()} تصویر ثابت کافی ثبت نشد. دوباره آغاز کنید."
-                    break
+                    training.retry()
+                    poseCountdown = 0
+                    labNote = "برای ${training.pose?.title.orEmpty()} تصویر ثابت کافی نبود. همین موضع را دوباره آماده کنید."
                 }
                 delay(100)
             }
         }
-        val pose = PoseCalibration.order.getOrNull(poseStep)
+        val pose = training?.steps?.getOrNull(poseStep)
         if (training != null && pose != null) {
             Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Label("${fa(poseStep + 1)} از ${fa(PoseCalibration.order.size)}", Muted, 13)
+                Label("${fa(poseStep + 1)} از ${fa(training.steps.size)}", Muted, 13)
                 Label(pose.title, Mint, 34, true, Modifier.fillMaxWidth(), TextAlign.Center)
-                Label(if (poseCountdown > 0) "${fa(poseCountdown)} ثانیه تا ثبت" else "همین‌طور ثابت بمانید",
+                if (!training.armed && poseCountdown == 0) {
+                    if (labNote.isNotBlank()) Label(labNote, Muted, 13)
+                    Primary("شروع شمارش معکوس · ${fa(training.preparationSeconds)} ثانیه") {
+                        labNote = ""
+                        training.arm(SystemClock.elapsedRealtime())
+                        poseCountdown = training.preparationSeconds
+                        calibrationTone(Melody.Begin)
+                    }
+                } else Label(if (poseCountdown > 0) "${fa(poseCountdown)} ثانیه تا ثبت" else "همین‌طور ثابت بمانید",
                     Amber, 18, true)
                 TextButton(onClick = { poseCalibration = null; labNote = "نمونه‌گیری لغو شد." }) {
                     Label("لغو نمونه‌گیری", Gold, 13)
@@ -2216,7 +2230,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         } else {
             Label("ترتیب نمونه‌ها · قیام، رکوع، سجده، نشستن، قنوت", Muted, 12)
             Primary(if (calibrationReady) "تکرار نمونه‌گیری پنج موضع" else "نمونه‌گیری پنج موضع",
-                enabled = !calibrationSaving, action = ::startPoseCalibration)
+                enabled = !calibrationSaving) { startPoseCalibration() }
+            if (calibrationReady) TextButton(enabled = !calibrationSaving, onClick = { startPoseCalibration(true) }) {
+                Label("نمونه‌گیری فقط قنوت", Gold, 14)
+            }
         }
     }
 
@@ -2230,17 +2247,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (labListening || voiceRecording != null || recordingWord != null) return@withMicrophone
         val matcher = PersonalSpeech(clips)
         if (!matcher.ready) {
-            labWord = "ابتدا نمونهٔ تکبیر را ضبط کنید."
+            labWord = "ابتدا دست‌کم یک ذکر را ضبط کنید."
             return@withMicrophone
         }
         stopMicrophone()
         labListening = true
-        labWord = "آمادهٔ تطبیق · تکبیر را بگویید"
+        labWord = "یکی از ذکرهای ضبط‌شده را بگویید."
         lateinit var audio: AcousticEvidence
         audio = AcousticEvidence(segment = { utterance ->
-            val match = matcher.match(utterance.pcm)
+            val match = matcher.match(utterance)
             if (match != null) runOnUiThread {
-                if (labAudio === audio) labWord = "الگوی ${match.title} پیدا شد"
+                if (labAudio === audio) labWord = "تطبیق شد · ${match.title}"
             }
         }, captureAllowed = { it >= labMuteUntil }) {}
         labAudio = audio
@@ -2340,7 +2357,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun AudioSampleDialog() {
-        fun dismiss() { if (recordingWord != null) stopVoice = true; showAudioSamples = false }
+        fun dismiss() {
+            if (recordingWord != null) stopVoice = true
+            stopLabListening()
+            showAudioSamples = false
+        }
         val choices = listOf(PrayerWord.Recitation, PrayerWord.Takbir, PrayerWord.Rise, PrayerWord.Salam,
             PrayerWord.TasbihSequence, PrayerWord.Salawat, PrayerWord.Rising)
         AlertDialog(onDismissRequest = ::dismiss, title = { Label("نمونه‌گیری اذکار", Cream, 20, true) },
@@ -2363,9 +2384,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             }
                         }
                     }
-                    if (takbirStatus.isNotBlank()) Label(takbirStatus, Mint, 12)
                 }
-            }, confirmButton = { TextButton(onClick = ::dismiss) { Label("بستن", Gold, 14) } })
+            }, confirmButton = { TextButton(onClick = ::dismiss) { Label("بستن", Gold, 14) } },
+            dismissButton = {
+                Column {
+                    TextButton(enabled = recordingWord == null, onClick = {
+                        if (labListening) stopLabListening() else startLabListening()
+                    }) { Label(if (labListening) "توقف آزمون صدا" else "آزمون ذکرهای ضبط‌شده", Gold, 13) }
+                    if (takbirStatus.isNotBlank()) Label(takbirStatus, Mint, 12)
+                    if (labWord.isNotBlank()) Label(labWord, Mint, 13)
+                }
+            })
     }
 
     @Composable
@@ -2460,7 +2489,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
         }
         PanelCard {
-            Label("آزمون الگوی تکبیر", Cream, 16, true)
+            Label("آزمون الگوی اذکار", Cream, 16, true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = voiceRecording == null && recordingWord == null,
                     onClick = { captureWord(PrayerWord.Takbir) }) {

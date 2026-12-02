@@ -417,7 +417,7 @@ class PrayerSession : Service(), SensorEventListener {
             if (!session.autoPlacement) configureEngine(session, session.floor)
             val segment = matcher?.let { pattern ->
                 { utterance: Utterance ->
-                    if (utterance.started >= mutedUntil) pattern.match(utterance.pcm)?.let { matched ->
+                    if (utterance.started >= mutedUntil) pattern.match(utterance)?.let { matched ->
                         handler.post {
                             if (request === session && utterance.started >= mutedUntil)
                                 hear(utterance.started, utterance.ended, matched, "تطبیق نمونهٔ صوتی")

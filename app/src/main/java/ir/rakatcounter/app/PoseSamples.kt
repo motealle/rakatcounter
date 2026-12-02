@@ -11,16 +11,18 @@ internal class PoseSamples(context: Context) {
     private val calibration = File(folder, "guided-v1.raw")
     val guided get() = calibration.isFile
 
-    fun matcher(): ImagePattern {
-        val pairs = runCatching {
-            DataInputStream(calibration.inputStream().buffered()).use { input ->
-                val poses = if (calibration.length() == 3L * CameraReplay.width * CameraReplay.height * PoseCalibration.legacyOrder.size)
-                    PoseCalibration.legacyOrder else PoseCalibration.order
-                poses.flatMap { pose ->
-                    List(3) { pose to ByteArray(CameraReplay.width * CameraReplay.height).also(input::readFully) }
-                }
+    private fun readGuided() = runCatching {
+        DataInputStream(calibration.inputStream().buffered()).use { input ->
+            val poses = if (calibration.length() == 3L * CameraReplay.width * CameraReplay.height * PoseCalibration.legacyOrder.size)
+                PoseCalibration.legacyOrder else PoseCalibration.order
+            poses.flatMap { pose ->
+                List(3) { pose to ByteArray(CameraReplay.width * CameraReplay.height).also(input::readFully) }
             }
-        }.getOrNull()
+        }
+    }.getOrNull()
+
+    fun matcher(): ImagePattern {
+        val pairs = readGuided()
         val manual = folder.listFiles().orEmpty().filter { it.extension in extensions }.mapNotNull { file ->
             runCatching {
                 DataInputStream(file.inputStream().buffered()).use { input ->
@@ -36,20 +38,32 @@ internal class PoseSamples(context: Context) {
         return ImagePattern(pairs.orEmpty() + manual, calibrated = pairs != null)
     }
 
-    fun saveGuided(frames: List<Pair<CameraPose, ByteArray>>): String? {
-        val uncertain = frames.indices.firstOrNull { heldOut ->
-            val other = frames.filterIndexed { index, _ -> index != heldOut }
-            val item = frames[heldOut]
-            ImagePattern(other, calibrated = true).match(item.second) != item.first
+    fun saveGuided(frames: List<Pair<CameraPose, ByteArray>>, qunutOnly: Boolean = false): CameraPose? {
+        val foundation = if (qunutOnly) readGuided().orEmpty().filter { it.first != CameraPose.Qunut }
+            else frames.filter { it.first != CameraPose.Qunut }
+        require(foundation.map { it.first } == PoseCalibration.legacyOrder.flatMap { pose -> List(3) { pose } })
+        if (!qunutOnly) uncertain(foundation)?.let { return it }
+        val together = foundation + frames.filter { it.first == CameraPose.Qunut }
+        val qunutAccepted = together.size == foundation.size + 3 && uncertain(together) == null
+        if (qunutOnly && !qunutAccepted) return CameraPose.Qunut
+        val selected = if (qunutAccepted) together else {
+            val previousQunut = readGuided().orEmpty().filter { it.first == CameraPose.Qunut }
+            val combined = foundation + previousQunut
+            if (previousQunut.size == 3 && uncertain(combined) == null) combined else foundation
         }
-        if (uncertain != null) return frames[uncertain].first.title
-        require(frames.map { it.first } == PoseCalibration.order.flatMap { pose -> List(3) { pose } })
         folder.mkdirs()
         val staging = File(folder, "guided-v1.tmp")
-        staging.outputStream().buffered().use { out -> frames.forEach { out.write(it.second) } }
+        staging.outputStream().buffered().use { out -> selected.forEach { out.write(it.second) } }
         check(staging.renameTo(calibration))
-        return null
+        return if (qunutAccepted) null else CameraPose.Qunut
     }
+
+    private fun uncertain(frames: List<Pair<CameraPose, ByteArray>>): CameraPose? =
+        frames.indices.firstNotNullOfOrNull { heldOut ->
+            val other = frames.filterIndexed { index, _ -> index != heldOut }
+            val item = frames[heldOut]
+            item.first.takeIf { ImagePattern(other, calibrated = true).match(item.second) != item.first }
+        }
 
     fun save(pose: CameraPose, frame: ByteArray) {
         require(frame.size == CameraReplay.width * CameraReplay.height)

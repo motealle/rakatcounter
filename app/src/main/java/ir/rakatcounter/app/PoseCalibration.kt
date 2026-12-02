@@ -2,31 +2,50 @@ package ir.rakatcounter.app
 
 import kotlin.math.abs
 
-internal class PoseCalibration(start: Long) {
+internal class PoseCalibration(val qunutOnly: Boolean = false) {
+    val steps = if (qunutOnly) listOf(CameraPose.Qunut) else order
     private val samples = linkedMapOf<CameraPose, List<ByteArray>>()
     private val stable = mutableListOf<ByteArray>()
-    private var poseStart = start
+    private var poseStart: Long? = null
     private var lastFrame = 0L
     val index get() = samples.size
-    val pose get() = order.getOrNull(index)
-    val complete get() = index == order.size
-    fun remaining(now: Long) = ((poseStart + 3000L - now + 999) / 1000).coerceIn(0, 3)
-    fun expired(now: Long) = !complete && now - poseStart >= 10_000
+    val pose get() = steps.getOrNull(index)
+    val complete get() = index == steps.size
+    val armed get() = poseStart != null
+    val preparationSeconds get() = if (pose == CameraPose.Qunut) 12 else 8
+
+    fun arm(now: Long) {
+        if (armed || complete) return
+        stable.clear()
+        poseStart = now
+        lastFrame = 0
+    }
+
+    fun remaining(now: Long): Long =
+        poseStart?.let { ((it + preparationSeconds * 1000L - now + 999) / 1000).coerceIn(0, preparationSeconds.toLong()) }
+            ?: preparationSeconds.toLong()
+
+    fun expired(now: Long) = poseStart?.let { now - it >= preparationSeconds * 1000L + 20_000 } == true
     fun frames() = samples.flatMap { (label, frames) -> frames.map { label to it } }
+
+    fun retry() {
+        poseStart = null
+        stable.clear()
+    }
 
     fun offer(now: Long, luma: ByteArray) {
         val current = pose ?: return
-        if (now < poseStart + 3000 || expired(now) || now - lastFrame < 100 ||
+        val began = poseStart ?: return
+        if (now < began + preparationSeconds * 1000L || expired(now) || now - lastFrame < 100 ||
             luma.size != CameraReplay.width * CameraReplay.height) return
-        if (now - lastFrame > 420) stable.clear()
+        if (now - lastFrame > 500) stable.clear()
         lastFrame = now
         val previous = stable.firstOrNull()
-        if (previous != null && change(previous, luma) > 11) stable.clear()
+        if (previous != null && change(previous, luma) > 12) stable.clear()
         stable.add(luma.copyOf())
-        if (stable.size >= 7) {
-            samples[current] = listOf(stable[0], stable[3], stable[6])
-            stable.clear()
-            poseStart = now
+        if (stable.size >= 11) {
+            samples[current] = listOf(stable[0], stable[5], stable[10])
+            retry()
         }
     }
 

@@ -85,26 +85,7 @@ internal fun recordCue(seconds: Int = 3, keepRecording: () -> Boolean = { true }
             size += count
         }
     } finally { input.release() }
-    var first = -1
-    var last = 0
-    val threshold = speechFloor(raw, size)
-    for (start in 0..size - frameSize step frameSize) {
-        if (level(raw, start, frameSize) > threshold) {
-            if (first < 0) first = start
-            last = start + frameSize
-        }
-    }
-    if (first < 0 || last - first < 3200) return null
-    return raw.copyOfRange(maxOf(0, first - frameSize), minOf(size, last + frameSize))
-}
-
-private fun level(pcm: ShortArray, offset: Int = 0, count: Int = pcm.size): Double =
-    sqrt((offset until offset + count).sumOf { i -> (pcm[i] / 32768.0).pow(2) } / count)
-
-private fun speechFloor(pcm: ShortArray, size: Int = pcm.size): Double {
-    val levels = (0..size - frameSize step frameSize).map { level(pcm, it, frameSize) }.sorted()
-    return ((levels.firstOrNull()?.let { levels[levels.size / 5] } ?: 0.0) * 2.0)
-        .coerceIn(.0018, .025)
+    return trimRecording(raw, size)
 }
 
 internal class PersonalSpeech(clips: CueClips) {
@@ -121,11 +102,26 @@ internal class PersonalSpeech(clips: CueClips) {
     }
     val ready get() = templates.isNotEmpty()
 
-    fun match(bytes: ByteArray): PrayerWord? {
+    private var previous: Utterance? = null
+
+    fun match(utterance: Utterance): PrayerWord? {
+        val joined = previous?.followedBy(utterance)
+        val exact = matchBytes(utterance.pcm)
+        if (exact != null) {
+            previous = null
+            return exact
+        }
+        val merge = joined?.let { matchBytes(it.pcm) }
+        previous = if (merge == null) joined ?: utterance else null
+        return merge
+    }
+
+    private fun matchBytes(bytes: ByteArray): PrayerWord? {
         val pcm = ShortArray(bytes.size / 2)
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
         val heard = AudioPattern.features(pcm)
-        val ranked = templates.groupBy({ it.first }, { AudioPattern.distance(heard, it.second) })
+        val eligible = templates.filter { heard.size.toDouble() / it.second.size in .60..1.65 }
+        val ranked = eligible.groupBy({ it.first }, { AudioPattern.distance(heard, it.second) })
             .map { (word, scores) -> word to scores.min() }.sortedBy { it.second }
         val best = ranked.firstOrNull() ?: return null
         val margin = (ranked.getOrNull(1)?.second ?: Double.POSITIVE_INFINITY) - best.second
