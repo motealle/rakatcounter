@@ -78,8 +78,9 @@ internal class LabTrace(private val context: Context) {
     fun profile(floor: Boolean): Map<String, Long> = files()
         .mapNotNull(::read).filter { it.floor == floor }
         .flatMap { run ->
-            run.guesses.mapIndexedNotNull { i, guess ->
-                val previousManual = run.guesses.getOrNull(i - 1)?.manual == true
+            val transitions = run.guesses.filter { it.stage in stages.indices }
+            transitions.mapIndexedNotNull { i, guess ->
+                val previousManual = transitions.getOrNull(i - 1)?.manual == true
                 if (guess.dwell <= 0 || guess.manual || guess.timed || previousManual || run.votes[guess.elapsed.toString()] != 1)
                     null
                 else PrayerTiming.key(guess.stage, i / stages.size, run.target) to guess.dwell * guess.pace / 100
@@ -101,7 +102,7 @@ internal class LabTrace(private val context: Context) {
         val runs = files().mapNotNull(::read).filter { it.floor == floor }
         return LearnedPosture.entries.mapNotNull { posture ->
             val samples = runs.flatMap { run ->
-                run.guesses.zipWithNext().mapNotNull { (entry, exit) ->
+                run.guesses.filter { it.stage in stages.indices }.zipWithNext().mapNotNull { (entry, exit) ->
                     val valid = exit.stage == posture.exitStage && entry.stage == exit.stage - 1 &&
                         !entry.manual && !entry.timed && !exit.manual && !exit.timed &&
                         "تأیید دیرهنگام" !in entry.words &&
