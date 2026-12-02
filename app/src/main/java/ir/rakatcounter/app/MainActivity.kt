@@ -193,6 +193,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
     private var latestManual by mutableStateOf(false)
     private var latestTimed by mutableStateOf(false)
+    private var archiveLogRevision by mutableIntStateOf(0)
     private var liveLines by mutableStateOf<List<SessionLogLine>>(emptyList())
     private var logToSave: String? = null
     private val saveLogDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -577,6 +578,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             stopMicrophone()
             stopLabListening()
             stopVoice = false
+            soundGuide?.stop()
             recordingWord = word
             thread(name = "record-prayer-word") {
                 val sample = runCatching { recordCue(8) { !stopVoice } }.getOrNull()
@@ -1254,6 +1256,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         preferences.edit().remove("last-session-log").remove("last-session-lines").remove("last-report").apply()
         PrayerSession.clearDisplayedLog()
         liveLines = emptyList()
+        archiveLogRevision++
         log.clear()
         toast("لاگ پاک شد.")
     }
@@ -1396,7 +1399,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun SessionLogPanel() {
-        val lines = if (active || liveLines.isNotEmpty()) liveLines else remember {
+        val lines = if (active || liveLines.isNotEmpty()) liveLines else remember(archiveLogRevision) {
             runCatching {
                 val saved = org.json.JSONArray(preferences.getString("last-session-lines", "[]"))
                 List(saved.length()) { index ->

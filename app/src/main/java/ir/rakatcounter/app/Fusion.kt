@@ -560,7 +560,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             abs(cue.changedAt - peakedAt) <= 1100
         val fast = quickVisual(cue, now) && (phase in 2..5 || phase == 0 && completed > 0)
         val seen = cue?.pose?.takeIf { cameraReading(it, now) || guidedImpact || fast }
-        if (phase == 0 && completed == 2 && seen == CameraPose.Sit && cue != null &&
+        if (phase == 0 && completed == 2 && seen == CameraPose.Sit &&
             cue.changedAt > endedAt && middleSitAt < 0) middleSitAt = cue.changedAt
 
         val lastVisual = past.lastOrNull()?.guess?.visualAt ?: -1

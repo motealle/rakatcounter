@@ -743,11 +743,11 @@ class PrayerSession : Service(), SensorEventListener {
             mutedUntil = now + (recording.size * 1000L / rate).atPace(percent) + 350
             player.play(recording, percent / 100f)
             val phrase = spokenCue.label
-            log("پخش $phrase · ${if (estimated) "گذار زمانی" else "گذار تأییدشده"}", "voice")
+            log("پخش $phrase · ${if (estimated) "گذار زمانی" else "گذار تأییدشده"}", "info")
         } else if (!estimated) {
             mutedUntil = now + 680
             player.play(tone)
-            if (cameraConfirmed) log("بوق گذار · تأیید تصویر", "voice")
+            if (cameraConfirmed) log("بوق گذار · تأیید تصویر", "info")
         }
     }
 
