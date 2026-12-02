@@ -19,17 +19,19 @@ internal class PoseSamples(context: Context) {
                 }
             }
         }.getOrNull()
-        if (pairs != null) return ImagePattern(pairs, calibrated = true)
-        return ImagePattern(folder.listFiles().orEmpty().filter { it.extension in extensions }.mapNotNull { file ->
-        runCatching {
-            DataInputStream(file.inputStream().buffered()).use { input ->
-                val pose = CameraPose.valueOf(input.readUTF())
-                // Version 21 saved an older brightness signature followed by the same raw frame.
-                if (file.extension == "pose") repeat(145) { input.readFloat() }
-                pose to ByteArray(CameraReplay.width * CameraReplay.height).also(input::readFully)
-            }
-        }.getOrNull()
-    })
+        val manual = folder.listFiles().orEmpty().filter { it.extension in extensions }.mapNotNull { file ->
+            runCatching {
+                DataInputStream(file.inputStream().buffered()).use { input ->
+                    val pose = CameraPose.valueOf(input.readUTF())
+                    if (pairs != null && pose in PoseCalibration.order && file.lastModified() < calibration.lastModified())
+                        return@use null
+                    // Version 21 saved a brightness signature before its raw frame.
+                    if (file.extension == "pose") repeat(145) { input.readFloat() }
+                    pose to ByteArray(CameraReplay.width * CameraReplay.height).also(input::readFully)
+                }
+            }.getOrNull()
+        }
+        return ImagePattern(pairs.orEmpty() + manual, calibrated = pairs != null)
     }
 
     fun saveGuided(frames: List<Pair<CameraPose, ByteArray>>): String? {
