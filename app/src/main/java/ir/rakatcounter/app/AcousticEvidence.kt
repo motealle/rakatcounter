@@ -79,7 +79,7 @@ internal class AcousticEvidence(
                 val rms = sqrt(power / 319).toFloat()
                 history.addLast(rms)
                 if (history.size > 45) history.removeFirst()
-                if (index % 5 == 0) floor = history.sorted()[(history.size - 1) / 5].coerceAtLeast(.0012f)
+                if (index % 5 == 0) floor = history.sorted()[(history.size - 1) / 5].coerceAtLeast(.0009f)
                 var harmonic = 0.0
                 bestLag = 0
                 if (rms > floor * 1.32 && power > 0 && slope / power < 1.08) {

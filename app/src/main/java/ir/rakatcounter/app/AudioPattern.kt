@@ -26,7 +26,7 @@ internal fun trimRecording(pcm: ShortArray, size: Int = pcm.size): ShortArray? {
         sqrt(power / recordingFrame)
     }
     val sorted = levels.sorted()
-    val peak = sorted[(count - 1) * 95 / 100]
+    val peak = sorted[count - 3]
     if (peak < .0012) return null
     val threshold = maxOf(.0008, sorted[count / 5] * 1.65, peak * .085).coerceAtMost(peak * .5)
     val first = levels.indexOfFirst { it >= threshold }
