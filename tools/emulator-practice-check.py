@@ -74,6 +74,12 @@ if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm
         if lookup("ثبت نمونهٔ موضع") is None or lookup(engine) is None:
             raise RuntimeError("The standalone ML Kit posture test did not display its result and sample controls")
         print("Standalone posture camera path passed")
+    if version >= 23:
+        press("نمونه‌گیری چهار موضع")
+        if lookup("لغو نمونه‌گیری") is None:
+            raise RuntimeError("The guided pose calibration did not start")
+        press("لغو نمونه‌گیری")
+        print("Four-pose guide start and cancel passed")
     press("توقف پیش‌نمایش")
     press("شمارش")
     print("Standalone front camera preview passed")

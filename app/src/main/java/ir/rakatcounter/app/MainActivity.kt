@@ -2290,7 +2290,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     preferences.edit().putBoolean("lab-auto-placement", false)
                         .putBoolean("lab-floor", true).putBoolean("visual-enabled", true).apply()
                     tab = 0
-                    startSession(false)
+                    window.decorView.postDelayed({
+                        if (tab == 0 && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                            startSession(false)
+                    }, 300)
                 }) { Label("شروع نماز با همین قاب", Gold, 14, true) }
             }
         }

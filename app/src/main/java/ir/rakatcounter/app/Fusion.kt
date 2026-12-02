@@ -59,7 +59,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     fun takeRecoveredSteps(): List<Guess> = recoveredSteps.toList().also { recoveredSteps.clear() }
     private val opening get() = phase == 0 && completed == 0
-    private fun iqamaActive(at: Long) = opening && at - iqamaAt in 0..15_000 && !iqamaEnded
+    private fun iqamaActive(at: Long) = opening && iqamaAt >= 0 && at - iqamaAt in 0..15_000 && !iqamaEnded
 
     private fun cameraReading(pose: CameraPose, at: Long, confidence: Float = .82f): Boolean =
         floor && currentVision?.let { at - it.at in 0..550 && it.sees(pose, confidence) && (!visualPriority || it.stableFor >= 625) } == true
