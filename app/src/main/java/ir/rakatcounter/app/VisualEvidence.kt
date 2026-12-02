@@ -20,7 +20,7 @@ internal data class VisualCue(
     val at: Long, val motion: Float, val lightChange: Float, val usable: Boolean,
     val pose: CameraPose? = null, val confidence: Float = 0f, val stableFor: Long = 0L,
     val changedAt: Long = 0, val framing: Boolean = false,
-    val model: String = "", val signature: FloatArray? = null
+    val model: String = ""
 ) {
     fun sees(target: CameraPose, threshold: Float = .80f) =
         usable && pose == target && confidence >= threshold && stableFor >= 420
@@ -29,7 +29,7 @@ internal data class VisualCue(
 }
 
 /** A floor-facing-up view, using a local ceiling level and the shape of the silhouette. */
-internal class VisualEvidence {
+internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(emptyList())) {
     private data class Scene(val mean: Float, val ceiling: Int, val shape: FloatArray,
         val height: Float, val upperWidth: Float, val middleWidth: Float, val lowerWidth: Float,
         val shoulders: Float,
@@ -76,10 +76,15 @@ internal class VisualEvidence {
                 scene.ceiling >= 55 && motion >= .14f && before.ceiling >= ceiling * .73f)) coverStarted = at
         covered = occluded && (covered || at - coverStarted in 0..900)
 
+        val matched = if (!covered && motion <= .16f && width == CameraReplay.width &&
+            height == CameraReplay.height) patterns.match(pixels) else null
         val pose = when {
             covered -> CameraPose.Sajda
-            !brightEnough || occluded || motion > .18f -> null
-            scene.height <= .12f && scene.lowerWidth < .30f -> CameraPose.Sit
+            occluded || motion > .18f -> null
+            matched != null -> matched
+            !brightEnough -> null
+            scene.height in .05f..0.15f && scene.lowerWidth in .09f..0.29f &&
+                scene.middleWidth < .06f -> CameraPose.Sit
             scene.height in 0.10f..0.43f && scene.upperWidth < .12f &&
                 scene.lowerWidth >= .15f -> CameraPose.Stand
             scene.height >= .76f && scene.upperWidth in 0.30f..0.55f &&
@@ -99,7 +104,12 @@ internal class VisualEvidence {
             changedAt = since
         }
         return VisualCue(at, motion, brightness, pose != null, pose, if (pose == null) 0f else .88f,
-            stable, changedAt, brightEnough && (scene.height > .07f || pose == CameraPose.Sit))
+            stable, changedAt, pose != null || brightEnough && scene.height > .07f, when {
+                covered -> "پوشش قاب پس از حرکت"
+                pose != null && pose == matched -> "تطبیق نمونهٔ تصویری"
+                pose != null -> "شکل و موقعیت در قاب"
+                else -> "الگوی مشخصی پیدا نشد"
+            })
     }
 
     private fun describe(pixels: ByteArray, width: Int, height: Int): Scene {

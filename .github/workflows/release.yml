@@ -36,6 +36,20 @@ jobs:
           fi
       - name: Verify package and signer
         run: bash tools/verify-release.sh
+      - name: Fetch previous signed APK for the upgrade test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (( 10#$VERSION > 0 )); then
+            printf -v previous '%02d' "$((10#$VERSION - 1))"
+            patch="release/$previous.signature.json"
+            if [[ -f "$patch" && ! -f "release/$previous.apk" ]]; then
+              gh release download "v0.$((10#$previous)).0" --pattern "RakatCounter-$previous.apk" --dir previous-build
+              expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["signed"])' "$patch")
+              echo "$expected  previous-build/RakatCounter-$previous.apk" | sha256sum --check
+              mv "previous-build/RakatCounter-$previous.apk" "release/$previous.apk"
+            fi
+          fi
       - name: Enable KVM for Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-android-kvm.rules

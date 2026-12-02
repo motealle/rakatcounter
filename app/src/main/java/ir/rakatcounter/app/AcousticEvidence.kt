@@ -16,7 +16,6 @@ internal data class Utterance(val pcm: ByteArray, val started: Long, val ended: 
 internal class AcousticEvidence(
     private val segment: ((Utterance) -> Unit)? = null,
     private val captureAllowed: (Long) -> Boolean = { true },
-    private val pcm: ((ShortArray?, Long) -> Unit)? = null,
     private val update: (Acoustic) -> Unit
 ) {
     @Volatile private var active = true
@@ -37,6 +36,7 @@ internal class AcousticEvidence(
         var onset = true
         var bestLag: Int
         var speechFrames = 0
+        var speechGap = 0
         var speechStart = 0L
         var lastVoicedAt = 0L
         val preroll = ArrayDeque<ShortArray>(3)
@@ -57,7 +57,6 @@ internal class AcousticEvidence(
                 index++
                 val frameEnd = SystemClock.elapsedRealtime()
                 if (!captureAllowed(frameEnd - 40)) {
-                    pcm?.invoke(null, frameEnd)
                     speech?.reset()
                     preroll.clear()
                     speechFrames = 0
@@ -69,7 +68,6 @@ internal class AcousticEvidence(
                     update(Acoustic(envelope, floor, 0f, 0f))
                     continue
                 }
-                pcm?.invoke(frame, frameEnd)
                 val dc = frame.average() / 32768.0
                 var power = 0.0
                 var slope = 0.0
@@ -112,8 +110,10 @@ internal class AcousticEvidence(
                     voiceFrames++
                     strength = max(strength, (.43 + harmonic*.28 + ((rms/floor-2)/9).coerceIn(0f, .27f)).toFloat())
                 }
-                if (speech != null && (voiced || speech.size() > 0)) {
-                    if (voiced) {
+                val audible = rms > max(.0016f, floor * 1.62f)
+                if (speech != null && (audible || speech.size() > 0)) {
+                    speechGap = if (audible) 0 else speechGap + 1
+                    if (audible) {
                         lastVoicedAt = frameEnd
                         if (speechFrames++ == 0) {
                             speechStart = frameEnd - (preroll.size + 1) * 40L
@@ -122,7 +122,7 @@ internal class AcousticEvidence(
                         }
                     }
                     speech.append(frame)
-                    if (gap >= 5 || speech.size() >= rate * 8) {
+                    if (speechGap >= 6 || speech.size() >= rate * 8) {
                         if (speechFrames >= 3 && lastVoicedAt - speechStart >= 180) {
                             val utterance = Utterance(speech.toByteArray(), speechStart, lastVoicedAt)
                             worker?.execute { if (active) segment?.invoke(utterance) }

@@ -58,7 +58,7 @@ internal data class SessionView(
     val mode: SessionMode = SessionMode.Silent, val microphone: Boolean = false,
     val history: List<String> = emptyList(), val trace: LabRun? = null,
     val stage: Int = -1, val revision: Int = 0, val canUndo: Boolean = false,
-    val canRedo: Boolean = false, val speechText: String = "", val diagnostic: String = "",
+    val canRedo: Boolean = false, val diagnostic: String = "",
     val clock: PrayerClock? = null, val recitation: FirstInterval? = null,
     val extension: String? = null, val transitionEvidence: String? = null, val speed: Int = 100,
     val cameraHint: String = "", val cameraPreview: Bitmap? = null, val framed: Boolean = false,
@@ -124,8 +124,6 @@ class PrayerSession : Service(), SensorEventListener {
     private var lastPhrase = 0L
     @Volatile private var mutedUntil = 0L
     private var output: RoutedCueOutput? = null
-    private var speech: LocalSpeech? = null
-    private var vosk: VoskArabic? = null
     private var wordsEnabled = false
     private data class Heard(val start: Long, val end: Long, val word: PrayerWord, val source: String)
     private val recentWords = ArrayDeque<Heard>()
@@ -397,52 +395,24 @@ class PrayerSession : Service(), SensorEventListener {
             val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
             val strategy = VoiceMode.read(prefs.getString("voice-strategy", null))
             val matcher = if (useMic && strategy.samples) PersonalSpeech(storage).takeIf { it.ready } else null
-            val useTranscript = strategy.transcript || strategy.samples && matcher == null
-            if (useMic && useTranscript && VoskArabic.ready(this)) {
-                vosk = VoskArabic(this, { word, start, end ->
-                    handler.post {
-                        if (request === session && start >= mutedUntil) hear(start, end, word, "Vosk")
-                    }
-                }, { message ->
-                    handler.post { if (request === session) log(message, "info") }
-                })
-            }
-            if (useMic && vosk == null && Build.VERSION.SDK_INT >= 33 && useTranscript &&
-                android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-                speech = LocalSpeech(this) { utterance, raw ->
-                    if (request === session) {
-                        state.value = state.value.copy(speechText = raw.take(180))
-                        val words = PrayerWord.match(raw)
-                        val span = (utterance.ended - utterance.started) / words.size.coerceAtLeast(1)
-                        words.forEachIndexed { index, word ->
-                            hear(utterance.started + index * span, utterance.started + (index + 1) * span,
-                                word, "گفتار محلی")
-                        }
-                    }
-                }
-            }
-            val recognizer = speech
-            wordsEnabled = matcher != null || recognizer != null || vosk != null
+            wordsEnabled = matcher != null
             if (useMic) {
                 log("شیوهٔ تشخیص صدا · ${strategy.title}", "start")
-                if (strategy.samples && matcher == null) log("نمونهٔ شخصی در دسترس نیست", "warn")
-                if (useTranscript && recognizer == null && vosk == null) log("گفتار عربی محلی در دسترس نیست", "warn")
+                if (strategy.samples && matcher == null) log("برای تطبیق صدا، نمونهٔ تکبیر یا ذکر ضبط کنید", "warn")
             }
             if (!session.autoPlacement) configureEngine(session, session.floor)
-            val segment: ((Utterance) -> Unit)? = if (matcher == null && recognizer == null) null else { utterance ->
-                if (utterance.started >= mutedUntil) {
-                    val matched = matcher?.match(utterance.pcm)
-                    handler.post {
-                        if (request === session && utterance.started >= mutedUntil) {
-                            if (matched != null) hear(utterance.started, utterance.ended, matched, "نمونهٔ شخصی")
-                            recognizer?.send(utterance)
+            val segment = matcher?.let { pattern ->
+                { utterance: Utterance ->
+                    if (utterance.started >= mutedUntil) pattern.match(utterance.pcm)?.let { matched ->
+                        handler.post {
+                            if (request === session && utterance.started >= mutedUntil)
+                                hear(utterance.started, utterance.ended, matched, "تطبیق نمونهٔ صوتی")
                         }
                     }
+                    Unit
                 }
             }
-            val audioModel = vosk
-            if (useMic) microphone = AcousticEvidence(segment, captureAllowed = { it >= mutedUntil },
-                pcm = audioModel?.let { it::accept }) { acoustic ->
+            if (useMic) microphone = AcousticEvidence(segment, captureAllowed = { it >= mutedUntil }) { acoustic ->
                 handler.post {
                     if (request !== session) return@post
                     a = acoustic
@@ -877,10 +847,6 @@ class PrayerSession : Service(), SensorEventListener {
         vision = null
         state.value = state.value.copy(cameraPreview = null, cameraHint = "")
         handler.removeCallbacksAndMessages(null)
-        speech?.release()
-        vosk?.close()
-        vosk = null
-        speech = null
         microphone?.stop()
         microphone = null
         output?.mute()

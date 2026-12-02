@@ -168,8 +168,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var sessionTakbir by mutableStateOf(true)
     private var takbirOnTiming by mutableStateOf(true)
     private var diagnostic by mutableStateOf("")
-    private var speechText by mutableStateOf("")
-    private var voiceMode by mutableStateOf(VoiceMode.Combined)
+    private var voiceMode by mutableStateOf(VoiceMode.Samples)
     private var recordingWord by mutableStateOf<PrayerWord?>(null)
     private var sampleRevision by mutableIntStateOf(0)
     private val updater by lazy { AppUpdate(applicationContext) }
@@ -232,11 +231,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var labExporting by mutableStateOf(false)
     private var labPlayback by mutableStateOf(false)
     private var labAudio: AcousticEvidence? = null
-    private var labVosk: VoskArabic? = null
     private var labListening by mutableStateOf(false)
-    private var modelReady by mutableStateOf(false)
-    private var modelInstalling by mutableStateOf(false)
-    private var modelNote by mutableStateOf("")
     private var labWord by mutableStateOf("")
     private var voiceRecording by mutableStateOf<DetectionVoice?>(null)
     private var voiceRevision by mutableIntStateOf(0)
@@ -333,7 +328,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         spokenNotice = session.spokenNotice
                         canUndo = session.canUndo
                         canRedo = session.canRedo
-                        speechText = session.speechText
                         diagnostic = session.diagnostic
                         prayerClock = session.clock
                         detectedPace = session.speed
@@ -393,7 +387,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
-        modelReady = VoskArabic.ready(this)
         val quiet = CallQuiet(this)
         quietGranted = quiet.granted
         if (!PrayerSession.view.value.active && PrayerSession.pending == null) quiet.restore()
@@ -572,6 +565,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         withMicrophone {
             if (recording != null || recordingWord != null || previewBusy) return@withMicrophone
             stopMicrophone()
+            stopLabListening()
             recordingWord = word
             thread(name = "record-prayer-word") {
                 val sample = runCatching { recordCue(5) }.getOrNull()
@@ -1085,7 +1079,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 if (callsQuiet) Label("زنگ و لرزش تماس بی‌صداست", Mint, 13)
                 else if (quietCalls) Label("سکوت تماس اعمال نشده است.", Gold, 13)
                 if (diagnostic.isNotBlank() && (completed < goal || canConfirmSitting)) Label(diagnostic, Muted, 12)
-                if (voiceMode.transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { command(PrayerSession.PREVIOUS) }, enabled = canUndo,
                         modifier = Modifier.weight(1f).heightIn(min = 60.dp)) { Label("عقب", Gold, 20, true) }
@@ -1725,11 +1718,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         PanelCard {
             var showGuide by remember { mutableStateOf(false) }
             Label("گفتار و بازخورد", Cream, 18, true)
-            val localAvailable = Build.VERSION.SDK_INT >= 33 &&
-                android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this@MainActivity)
             VoiceMode.entries.forEach { choice ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val enabled = choice != VoiceMode.Transcript || localAvailable
                     RadioButton(selected = voiceMode == choice, enabled = enabled, onClick = {
                         voiceMode = choice
                         preferences.edit().putString("voice-strategy", choice.name).apply()
@@ -1737,7 +1727,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Label(choice.title, if (enabled) Cream else Muted, 13)
                 }
             }
-            if (!localAvailable) Label("گفتار محلی عربی در این دستگاه در دسترس نیست.", Muted, 12)
             Label("نمونه‌های تشخیص صدای من", Cream, 17, true)
             Label("هر ذکر را مطابق عنوان بخوانید. «سبحان‌الله» را یک‌بار و «سه بار سبحان‌الله» را پیوسته ضبط کنید. نمونه‌ها روی گوشی می‌مانند.", Muted, 13)
             for (word in PrayerWord.samples) {
@@ -2000,7 +1989,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         labCue = null
         labNote = ""
         labWord = ""
-        testStatus = "در حال آماده‌سازی مدل تشخیص…"
+        testStatus = "در حال آماده‌سازی تطبیق تصویر…"
         lateinit var probe: PixelCamera
         probe = PixelCamera(this, true, { true }, { cue, bitmap, luma ->
             runOnUiThread {
@@ -2020,7 +2009,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             soundGuide?.play(pcm)
                         }
                     }
-                    testStatus = "مدل نقاط بدن · ML Kit"
+                    testStatus = "تطبیق الگوی تصویر · روی دستگاه"
                 }
             }
         }, { message ->
@@ -2041,39 +2030,28 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun stopLabListening() {
         labAudio?.stop()
         labAudio = null
-        labVosk?.close()
-        labVosk = null
         labListening = false
     }
 
     private fun startLabListening() = withMicrophone {
-        if (labListening || testCamera == null || voiceRecording != null || !modelReady) return@withMicrophone
+        if (labListening || voiceRecording != null || recordingWord != null) return@withMicrophone
+        val matcher = PersonalSpeech(clips)
+        if (!matcher.ready) {
+            labWord = "ابتدا نمونهٔ تکبیر را ضبط کنید."
+            return@withMicrophone
+        }
         stopMicrophone()
         labListening = true
-        lateinit var engine: VoskArabic
-        engine = VoskArabic(this, { word, _, _ ->
-            runOnUiThread {
-                if (labVosk === engine) labWord = "شنیده شد · ${word.title}"
+        labWord = "آمادهٔ تطبیق · تکبیر را بگویید"
+        lateinit var audio: AcousticEvidence
+        audio = AcousticEvidence(segment = { utterance ->
+            val match = matcher.match(utterance.pcm)
+            if (match != null) runOnUiThread {
+                if (labAudio === audio) labWord = "الگوی ${match.title} پیدا شد"
             }
-        }, { detail -> runOnUiThread { if (labVosk === engine) labWord = detail } })
-        labVosk = engine
-        labAudio = AcousticEvidence(captureAllowed = { it >= labMuteUntil }, pcm = engine::accept) {}.also { it.start() }
-    }
-
-    private fun installSpeechModel() {
-        if (modelReady || modelInstalling) return
-        modelInstalling = true
-        thread(name = "arabic-model-install") {
-            val result = runCatching { VoskArabic.install(applicationContext) { line ->
-                runOnUiThread { modelNote = line }
-            } }
-            runOnUiThread {
-                modelReady = VoskArabic.ready(this)
-                modelInstalling = false
-                modelNote = if (result.isSuccess && modelReady) "مدل عربی Vosk نصب شد."
-                else "دریافت مدل کامل نشد. اینترنت و فضای آزاد را بررسی کنید."
-            }
-        }
+        }, captureAllowed = { it >= labMuteUntil }) {}
+        labAudio = audio
+        audio.start()
     }
 
     private fun recordDetectionVoice(voice: DetectionVoice) = withMicrophone {
@@ -2098,9 +2076,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun saveLabSample(pose: CameraPose) {
         val luma = labLuma ?: return
-        val feature = labCue?.signature ?: return
         labSample = null
-        val result = runCatching { PoseSamples(this).save(pose, feature, luma) }
+        val result = runCatching { PoseSamples(this).save(pose, luma) }
         labNote = if (result.isSuccess) "نمونهٔ ${pose.title} ثبت شد · از آزمون بعدی اعمال می‌شود."
             else "ثبت نمونه انجام نشد."
     }
@@ -2206,15 +2183,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (labNote.isNotBlank()) Label(labNote, Mint, 12)
         }
         PanelCard {
-            Label("آزمون تکبیر · گفتار عربی", Cream, 16, true)
-            if (!modelReady) {
-                OutlinedButton(onClick = ::installSpeechModel, enabled = !modelInstalling) {
-                    Label("دریافت مدل Vosk · ۳۱۸ مگابایت", Gold, 12)
+            Label("آزمون الگوی تکبیر", Cream, 16, true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = voiceRecording == null && recordingWord == null,
+                    onClick = { captureWord(PrayerWord.Takbir) }) {
+                    Label(if (recordingWord == PrayerWord.Takbir) "در حال ضبط…" else "ضبط نمونهٔ تکبیر", Gold, 12)
                 }
-            } else OutlinedButton(enabled = testCamera != null && voiceRecording == null, onClick = {
-                if (labListening) stopLabListening() else startLabListening()
-            }) { Label(if (labListening) "توقف آزمون صدا" else "شروع آزمون صدا", Gold, 14) }
-            if (modelNote.isNotBlank()) Label(modelNote, Muted, 12)
+                OutlinedButton(enabled = voiceRecording == null && recordingWord == null, onClick = {
+                    if (labListening) stopLabListening() else startLabListening()
+                }) { Label(if (labListening) "توقف آزمون صدا" else "شروع آزمون صدا", Gold, 12) }
+            }
+            if (takbirStatus.isNotBlank()) Label(takbirStatus, Muted, 12)
             if (labWord.isNotBlank()) Label(labWord, Mint, 18, true)
         }
         DetectionRecordings()

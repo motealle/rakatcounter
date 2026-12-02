@@ -70,9 +70,10 @@ if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm
     else:
         raise RuntimeError("The front camera test did not display a live frame")
     if version >= 21:
-        if lookup("ثبت نمونهٔ موضع") is None or lookup("مدل نقاط بدن · ML Kit") is None:
+        engine = "تطبیق الگوی تصویر · روی دستگاه" if version >= 22 else "مدل نقاط بدن · ML Kit"
+        if lookup("ثبت نمونهٔ موضع") is None or lookup(engine) is None:
             raise RuntimeError("The standalone ML Kit posture test did not display its result and sample controls")
-        print("Standalone neural posture camera path passed")
+        print("Standalone posture camera path passed")
     press("توقف پیش‌نمایش")
     press("شمارش")
     print("Standalone front camera preview passed")

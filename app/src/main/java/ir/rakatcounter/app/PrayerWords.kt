@@ -16,42 +16,16 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
     Prostration("ذکر سجده");
 
     companion object {
-        val samples = listOf(Takbir, Recitation, Rise, Rising, Tasbih, TasbihSequence, Salawat, Qunut)
-
-        fun match(text: String): List<PrayerWord> {
-            val normalized = text.lowercase().replace(Regex("[\\u064B-\\u065F\\u0670\\u200Cـ]"), "")
-                .replace('أ','ا').replace('إ','ا').replace('آ','ا').replace('ٱ','ا').replace('ى','ی')
-                .replace('ي','ی').replace('ك','ک').replace(Regex("[^\\p{L}]"), "")
-            return tokens.findAll(normalized).map { found ->
-                when {
-                    found.value.startsWith("قدقامت") -> QadQamat
-                    found.value.startsWith("اشهد") || found.value.startsWith("حیعلی") -> Iqama
-                    found.value == "لاالهالاالله" -> IqamaEnd
-                    found.value.startsWith("سمع") -> Rise
-                    found.value.startsWith("بحول") -> Rising
-                    found.value.startsWith("اللهمصل") -> Salawat
-                    found.value.startsWith("ربنا") || found.value.startsWith("اللهماغفر") -> Qunut
-                    "العظیم" in found.value -> Bow
-                    "الاعلی" in found.value -> Prostration
-                    found.value.startsWith("سبحان") -> Tasbih
-                    found.value.startsWith("بسم") -> Recitation
-                    else -> Takbir
-                }
-            }.toList()
-        }
-
-        private val tokens = Regex("قدقامتالصلا[ةه]|اشهدان(?:لاالهالاالله|محمدارسولالله|علیا(?:ولیالله|حجتالله))|حیعلی(?:الصلا[ةه]|الفلاح|خیرالعمل)|لاالهالاالله|سمعاللهلمنحمده|بحولاللهوقوته[ا]?قومو[ا]?قعد|ربنااتنافیدنیا|ربنااتنافیالدنیا|ربنااغفرلنا|اللهماغفرلنا|اللهمصلعلیمحمد(?:و(?:ال)?محمد)?|سبحانربیالعظیم|سبحانربیالاعلی|سبحانالله|بسمالله(?:الرحمنالرحیم)?|الله(?:و)?اکبر")
+        val samples = listOf(Takbir, Recitation, Rise, Rising, Tasbih, TasbihSequence,
+            Salawat, Qunut, Bow, Prostration, QadQamat, IqamaEnd)
     }
 }
 
-internal enum class VoiceMode(val title: String, val samples: Boolean, val transcript: Boolean) {
-    Acoustic("پالس گفتار و حسگرها", false, false),
-    Samples("نمونهٔ صدای من و حسگرها", true, false),
-    Transcript("گفتار عربی محلی و حسگرها", false, true),
-    Combined("نمونه + گفتار محلی + حسگرها", true, true);
+internal enum class VoiceMode(val title: String, val samples: Boolean) {
+    Acoustic("پالس گفتار و حسگرها", false),
+    Samples("تطبیق نمونهٔ صوتی و حسگرها", true);
 
     companion object {
-        fun read(saved: String?) =
-            entries.firstOrNull { it.name == saved } ?: Combined
+        fun read(saved: String?) = if (saved == Acoustic.name) Acoustic else Samples
     }
 }
