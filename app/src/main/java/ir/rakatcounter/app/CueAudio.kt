@@ -26,12 +26,24 @@ internal enum class Cue(val label: String) {
     companion object { val required = listOf(Takbir, Rise) }
 }
 
+internal enum class DetectionVoice(val title: String) {
+    Takbir("تکبیرةالاحرام تشخیص داده شد"), Stand("قیام تشخیص داده شد"), Bow("رکوع تشخیص داده شد"),
+    Sit("قعود تشخیص داده شد"), Sajda("سجده تشخیص داده شد"), Qunut("قنوت تشخیص داده شد");
+
+    companion object {
+        fun forPose(pose: CameraPose) = valueOf(pose.name)
+    }
+}
+
 internal class CueClips(context: Context) {
     private val directory = context.filesDir
     private fun file(name: String) = File(directory, "$name.pcm")
     fun ready() = Cue.required.all { input(it) != null }
     fun input(cue: Cue) = input("cue-${cue.name}")
     fun save(cue: Cue, pcm: ShortArray) = save("cue-${cue.name}", pcm)
+    fun announcement(voice: DetectionVoice) = input("announcement-${voice.name}")
+    fun saveAnnouncement(voice: DetectionVoice, pcm: ShortArray) = save("announcement-${voice.name}", pcm)
+
     fun sample(word: PrayerWord) = input("sample-${word.name}")
     fun saveSample(word: PrayerWord, pcm: ShortArray) = save("sample-${word.name}", pcm)
 
@@ -61,14 +73,14 @@ internal fun createRecorder(): AudioRecord {
         AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, frameSize * 8))
 }
 
-internal fun recordCue(seconds: Int = 3): ShortArray? {
+internal fun recordCue(seconds: Int = 3, keepRecording: () -> Boolean = { true }): ShortArray? {
     val input = createRecorder()
     val raw = ShortArray(rate * seconds)
     var size = 0
     try {
         input.startRecording()
-        while (size < raw.size) {
-            val count = input.read(raw, size, raw.size - size)
+        while (size < raw.size && keepRecording()) {
+            val count = input.read(raw, size, minOf(640, raw.size - size))
             if (count <= 0) break
             size += count
         }

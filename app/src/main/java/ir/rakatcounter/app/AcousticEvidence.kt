@@ -16,6 +16,7 @@ internal data class Utterance(val pcm: ByteArray, val started: Long, val ended: 
 internal class AcousticEvidence(
     private val segment: ((Utterance) -> Unit)? = null,
     private val captureAllowed: (Long) -> Boolean = { true },
+    private val pcm: ((ShortArray?, Long) -> Unit)? = null,
     private val update: (Acoustic) -> Unit
 ) {
     @Volatile private var active = true
@@ -56,6 +57,7 @@ internal class AcousticEvidence(
                 index++
                 val frameEnd = SystemClock.elapsedRealtime()
                 if (!captureAllowed(frameEnd - 40)) {
+                    pcm?.invoke(null, frameEnd)
                     speech?.reset()
                     preroll.clear()
                     speechFrames = 0
@@ -67,6 +69,7 @@ internal class AcousticEvidence(
                     update(Acoustic(envelope, floor, 0f, 0f))
                     continue
                 }
+                pcm?.invoke(frame, frameEnd)
                 val dc = frame.average() / 32768.0
                 var power = 0.0
                 var slope = 0.0

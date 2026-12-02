@@ -541,6 +541,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val lastVisual = past.lastOrNull()?.guess?.visualAt ?: -1
         val changed = cue != null && cue.changedAt > maxOf(endedAt, lastVisual)
         val freshWord = word?.takeIf { now - wordAt in 0..2300 && wordAt >= endedAt }
+        val raisedHands = opening && !iqamaActive(now) && seen == CameraPose.Takbir && changed
         val started = lexicalStart || (word == PrayerWord.Takbir && now - wordAt in 0..9500 && !iqamaActive(now))
         val targetPose = CameraPose.fromStage(phase)
 
@@ -557,7 +558,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         val reconciledOpen = opening && seen == CameraPose.Stand && !iqamaActive(now) &&
             dwell >= 7500 && (iqamaEnded || cue.stableFor >= 1800)
-        val direct = seen == targetPose && (if (opening) started || reconciledOpen else changed && dwell >= 650)
+        val direct = raisedHands || seen == targetPose && (if (opening) started || reconciledOpen else changed && dwell >= 650)
         val strongAudio = audioMatches && (opening || dwell >= maxOf(1000L,
             baseWindow().mean.atPace(speed.coerceAtMost(125)) * 55 / 100)) &&
             !cameraVeto(now) && (seen == null || seen == targetPose)
@@ -585,6 +586,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val words = when {
             offset > 0 -> "تصویر · ${seen?.title} · همگام‌سازی پس از ${offset} گذار"
             reconciledOpen && !started -> "تصویر · قیام پایدار و زمان شروع"
+            raisedHands -> "تصویر · بالا بردن هر دو دست در آغاز"
             observed -> "تصویر · ${seen?.title}" + if (audioMatches) " و ${freshWord?.title ?: "نشانهٔ صوتی"}" else ""
             else -> freshWord?.title ?: "نشانهٔ صوتی شروع"
         }
@@ -615,7 +617,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             CameraPose.Sajda -> phase in 1..2
             CameraPose.Sit -> phase == 3
             CameraPose.Stand -> phase == 5
-            CameraPose.Qunut -> false
+            CameraPose.Qunut, CameraPose.Takbir -> false
         }
         if (!allowed) return 0
         val maxLost = if (opening && seen == CameraPose.Bow) 1 else 2

@@ -125,6 +125,7 @@ class PrayerSession : Service(), SensorEventListener {
     @Volatile private var mutedUntil = 0L
     private var output: RoutedCueOutput? = null
     private var speech: LocalSpeech? = null
+    private var vosk: VoskArabic? = null
     private var wordsEnabled = false
     private data class Heard(val start: Long, val end: Long, val word: PrayerWord, val source: String)
     private val recentWords = ArrayDeque<Heard>()
@@ -397,7 +398,16 @@ class PrayerSession : Service(), SensorEventListener {
             val strategy = VoiceMode.read(prefs.getString("voice-strategy", null))
             val matcher = if (useMic && strategy.samples) PersonalSpeech(storage).takeIf { it.ready } else null
             val useTranscript = strategy.transcript || strategy.samples && matcher == null
-            if (useMic && Build.VERSION.SDK_INT >= 33 && useTranscript &&
+            if (useMic && useTranscript && VoskArabic.ready(this)) {
+                vosk = VoskArabic(this, { word, start, end ->
+                    handler.post {
+                        if (request === session && start >= mutedUntil) hear(start, end, word, "Vosk")
+                    }
+                }, { message ->
+                    handler.post { if (request === session) log(message, "info") }
+                })
+            }
+            if (useMic && vosk == null && Build.VERSION.SDK_INT >= 33 && useTranscript &&
                 android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
                 speech = LocalSpeech(this) { utterance, raw ->
                     if (request === session) {
@@ -412,14 +422,14 @@ class PrayerSession : Service(), SensorEventListener {
                 }
             }
             val recognizer = speech
-            wordsEnabled = matcher != null || recognizer != null
+            wordsEnabled = matcher != null || recognizer != null || vosk != null
             if (useMic) {
                 log("شیوهٔ تشخیص صدا · ${strategy.title}", "start")
                 if (strategy.samples && matcher == null) log("نمونهٔ شخصی در دسترس نیست", "warn")
-                if (useTranscript && recognizer == null) log("گفتار عربی محلی در دسترس نیست", "warn")
+                if (useTranscript && recognizer == null && vosk == null) log("گفتار عربی محلی در دسترس نیست", "warn")
             }
             if (!session.autoPlacement) configureEngine(session, session.floor)
-            val segment: ((Utterance) -> Unit)? = if (!wordsEnabled) null else { utterance ->
+            val segment: ((Utterance) -> Unit)? = if (matcher == null && recognizer == null) null else { utterance ->
                 if (utterance.started >= mutedUntil) {
                     val matched = matcher?.match(utterance.pcm)
                     handler.post {
@@ -430,7 +440,9 @@ class PrayerSession : Service(), SensorEventListener {
                     }
                 }
             }
-            if (useMic) microphone = AcousticEvidence(segment, captureAllowed = { it >= mutedUntil }) { acoustic ->
+            val audioModel = vosk
+            if (useMic) microphone = AcousticEvidence(segment, captureAllowed = { it >= mutedUntil },
+                pcm = audioModel?.let { it::accept }) { acoustic ->
                 handler.post {
                     if (request !== session) return@post
                     a = acoustic
@@ -535,7 +547,7 @@ class PrayerSession : Service(), SensorEventListener {
                 engine?.let { replay?.reviewFrame(cueElapsed, it.reviewClock(cueElapsed.at), luma) }
                 vision = cueElapsed
                 val title = when {
-                    cue.pose != null && cue.stableFor >= 625 -> "دوربین: ${cue.pose.title}"
+                    cue.pose != null && cue.stableFor >= 350 -> "${cue.pose.title} · ${cue.model}"
                     !cue.framing -> "قاب نامطمئن · گوشی رو به بدن باشد"
                     else -> "دوربین · منتظر تثبیت وضعیت"
                 }
@@ -866,6 +878,8 @@ class PrayerSession : Service(), SensorEventListener {
         state.value = state.value.copy(cameraPreview = null, cameraHint = "")
         handler.removeCallbacksAndMessages(null)
         speech?.release()
+        vosk?.close()
+        vosk = null
         speech = null
         microphone?.stop()
         microphone = null

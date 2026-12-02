@@ -222,6 +222,28 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var testCamera by mutableStateOf<PixelCamera?>(null)
     private var testFrame by mutableStateOf<android.graphics.Bitmap?>(null)
     private var testStatus by mutableStateOf("")
+    private var lab = PoseLab()
+    private var labCue by mutableStateOf<VisualCue?>(null)
+    private var labLuma: ByteArray? = null
+    private var labItems by mutableStateOf<List<PoseLabEntry>>(emptyList())
+    private var labUpdatedAt = 0L
+    private var labSample by mutableStateOf<CameraPose?>(null)
+    private var labNote by mutableStateOf("")
+    private var labExporting by mutableStateOf(false)
+    private var labPlayback by mutableStateOf(false)
+    private var labAudio: AcousticEvidence? = null
+    private var labVosk: VoskArabic? = null
+    private var labListening by mutableStateOf(false)
+    private var modelReady by mutableStateOf(false)
+    private var modelInstalling by mutableStateOf(false)
+    private var modelNote by mutableStateOf("")
+    private var labWord by mutableStateOf("")
+    private var voiceRecording by mutableStateOf<DetectionVoice?>(null)
+    private var voiceRevision by mutableIntStateOf(0)
+    private var voiceStatus by mutableStateOf("")
+    @Volatile private var stopVoice = false
+    @Volatile private var labMuteUntil = 0L
+
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val retry = retryCameraStart
         val testing = testCameraPending
@@ -371,6 +393,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        modelReady = VoskArabic.ready(this)
         val quiet = CallQuiet(this)
         quietGranted = quiet.granted
         if (!PrayerSession.view.value.active && PrayerSession.pending == null) quiet.restore()
@@ -387,6 +410,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     override fun onPause() {
+        stopVoice = true
         stopCameraTest()
         sensors.unregisterListener(this)
         movement = null
@@ -427,7 +451,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun startSession(practice: Boolean) {
-        if (active || PrayerSession.pending != null || recording != null || recordingWord != null) return
+        if (active || PrayerSession.pending != null || recording != null || recordingWord != null || voiceRecording != null) return
         if (practice) {
             demo = true
             active = true
@@ -1130,6 +1154,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
             Primary("شروع شمارش با حسگر") { startSession(false) }
+            if (hasPrayerCamera()) TextButton(onClick = { tab = 2; startCameraTest() }) {
+                Label("آزمون تشخیص پیش از نماز", Gold, 14)
+            }
             TextButton(onClick = { tab = 3 }) { Label("تنظیم زمان‌بندی رکعت اول", Gold, 14) }
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { startSession(true) }) {
                 Label("تمرین بدون حسگر", Gold, 14)
@@ -1952,8 +1979,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun stopCameraTest() {
         testCamera?.stop()
         testCamera = null
+        stopLabListening()
+        lab.stop()
+        labItems = lab.items()
+        labLuma = null
+        if (testFrame != null) testStatus = "آزمون متوقف شد"
         testFrame = null
-        testStatus = ""
     }
 
     private fun startCameraTest() {
@@ -1963,13 +1994,33 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             cameraPermission.launch(Manifest.permission.CAMERA)
             return
         }
-        testStatus = "در حال باز کردن دوربین جلو…"
+        lab = PoseLab()
+        labItems = emptyList()
+        labLuma = null
+        labCue = null
+        labNote = ""
+        labWord = ""
+        testStatus = "در حال آماده‌سازی مدل تشخیص…"
         lateinit var probe: PixelCamera
-        probe = PixelCamera(this, true, { true }, { _, bitmap, _ ->
+        probe = PixelCamera(this, true, { true }, { cue, bitmap, luma ->
             runOnUiThread {
                 if (testCamera === probe && tab == 2 && !active) {
                     testFrame = bitmap
-                    testStatus = "۵۰۰ × ۵۰۰ · تا ۸ فریم در ثانیه"
+                    labCue = cue
+                    labLuma = luma
+                    val pose = lab.add(cue, luma)
+                    if (pose != null || cue.at - labUpdatedAt >= 500) {
+                        labUpdatedAt = cue.at
+                        labItems = lab.items()
+                    }
+                    if (pose != null && labPlayback && voiceRecording == null) {
+                        clips.announcement(DetectionVoice.forPose(pose))?.let { pcm ->
+                            if (soundGuide == null) soundGuide = MelodyPlayer(this)
+                            labMuteUntil = SystemClock.elapsedRealtime() + pcm.size * 1000L / rate + 350
+                            soundGuide?.play(pcm)
+                        }
+                    }
+                    testStatus = "مدل نقاط بدن · ML Kit"
                 }
             }
         }, { message ->
@@ -1987,20 +2038,186 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         probe.start()
     }
 
+    private fun stopLabListening() {
+        labAudio?.stop()
+        labAudio = null
+        labVosk?.close()
+        labVosk = null
+        labListening = false
+    }
+
+    private fun startLabListening() = withMicrophone {
+        if (labListening || testCamera == null || voiceRecording != null || !modelReady) return@withMicrophone
+        stopMicrophone()
+        labListening = true
+        lateinit var engine: VoskArabic
+        engine = VoskArabic(this, { word, _, _ ->
+            runOnUiThread {
+                if (labVosk === engine) labWord = "شنیده شد · ${word.title}"
+            }
+        }, { detail -> runOnUiThread { if (labVosk === engine) labWord = detail } })
+        labVosk = engine
+        labAudio = AcousticEvidence(captureAllowed = { it >= labMuteUntil }, pcm = engine::accept) {}.also { it.start() }
+    }
+
+    private fun installSpeechModel() {
+        if (modelReady || modelInstalling) return
+        modelInstalling = true
+        thread(name = "arabic-model-install") {
+            val result = runCatching { VoskArabic.install(applicationContext) { line ->
+                runOnUiThread { modelNote = line }
+            } }
+            runOnUiThread {
+                modelReady = VoskArabic.ready(this)
+                modelInstalling = false
+                modelNote = if (result.isSuccess && modelReady) "مدل عربی Vosk نصب شد."
+                else "دریافت مدل کامل نشد. اینترنت و فضای آزاد را بررسی کنید."
+            }
+        }
+    }
+
+    private fun recordDetectionVoice(voice: DetectionVoice) = withMicrophone {
+        if (voiceRecording != null || recording != null || recordingWord != null) return@withMicrophone
+        stopLabListening()
+        stopMicrophone()
+        soundGuide?.stop()
+        soundGuide = null
+        stopVoice = false
+        voiceRecording = voice
+        voiceStatus = "در حال ضبط · جمله را بخوانید و «توقف» را بزنید."
+        thread(name = "record-detection-announcement") {
+            val pcm = runCatching { recordCue(5) { !stopVoice } }.getOrNull()
+            val saved = pcm != null && runCatching { clips.saveAnnouncement(voice, pcm) }.isSuccess
+            runOnUiThread {
+                voiceRecording = null
+                if (saved) voiceRevision++
+                voiceStatus = if (saved) "ضبط ذخیره شد." else "جملهٔ واضحی ضبط نشد."
+            }
+        }
+    }
+
+    private fun saveLabSample(pose: CameraPose) {
+        val luma = labLuma ?: return
+        val feature = labCue?.signature ?: return
+        labSample = null
+        val result = runCatching { PoseSamples(this).save(pose, feature, luma) }
+        labNote = if (result.isSuccess) "نمونهٔ ${pose.title} ثبت شد · از آزمون بعدی اعمال می‌شود."
+            else "ثبت نمونه انجام نشد."
+    }
+
+    private fun exportLabMosaic() {
+        val items = lab.items()
+        if (labExporting || items.isEmpty()) return
+        stopCameraTest()
+        labExporting = true
+        thread(name = "export-pose-mosaic") {
+            val result = runCatching { PoseLab.writeMosaic(applicationContext, items) }
+            runOnUiThread {
+                labExporting = false
+                result.onSuccess { pages ->
+                    val uris = ArrayList(pages.map { androidx.core.content.FileProvider.getUriForFile(this,
+                        "$packageName.exports", it) })
+                    val send = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = "image/png"
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris.single())
+                        else putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    }
+                    startActivity(Intent.createChooser(send, "ارسال یا ذخیرهٔ موزاییک"))
+                }.onFailure { labNote = "ساخت فایل موزاییک ممکن نشد." }
+            }
+        }
+    }
+
+    @Composable
+    private fun DetectionRecordings() {
+        PanelCard {
+            Label("صدای اعلام تشخیص", Cream, 18, true)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = labPlayback, onCheckedChange = { labPlayback = it })
+                Label("پخش ضبط‌ها در آزمون", Cream, 13)
+            }
+            DetectionVoice.entries.forEach { voice ->
+                val saved = remember(voice, voiceRevision) { clips.announcement(voice) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Label(voice.title, Cream, 12, modifier = Modifier.weight(1f))
+                    TextButton(enabled = voiceRecording == null || voiceRecording == voice, onClick = {
+                        if (voiceRecording == voice) stopVoice = true else recordDetectionVoice(voice)
+                    }) { Label(if (voiceRecording == voice) "توقف" else "ضبط", Gold, 13) }
+                    if (saved != null) TextButton(enabled = voiceRecording == null, onClick = {
+                        if (soundGuide == null) soundGuide = MelodyPlayer(this)
+                        labMuteUntil = SystemClock.elapsedRealtime() + saved.size * 1000L / rate + 350
+                        soundGuide?.play(saved)
+                    }) { Label("پخش", Mint, 13) }
+                }
+            }
+            if (voiceStatus.isNotBlank()) Label(voiceStatus, Muted, 12)
+        }
+    }
+
     @Composable
     private fun CameraTestPanel() {
+        var showSamples by remember { mutableStateOf(false) }
         PanelCard {
             Label("آزمون تصویری دوربین جلو", Cream, 19, true)
-            Primary(if (testCamera == null && testStatus.isBlank()) "نمایش تصویر دوربین جلو" else
-                if (testCamera == null) "تلاش دوباره" else "توقف پیش‌نمایش") {
+            Primary(if (testCamera == null) "نمایش تصویر دوربین جلو" else "توقف پیش‌نمایش") {
                 if (testCamera == null) startCameraTest() else stopCameraTest()
             }
             testFrame?.let { frame ->
-                FramedCamera(frame, Modifier.fillMaxWidth(.77f).aspectRatio(1f).align(Alignment.CenterHorizontally))
-                Label("گوشی را کمی به سمت خود مایل کنید تا در قیام، بدن داخل هالهٔ سبز باشد.", Muted, 13)
+                val pose = labCue?.pose?.takeIf { (labCue?.stableFor ?: 0) >= 350 }
+                Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Label(pose?.title ?: "نامطمئن", if (pose != null) Mint else Amber, 38, true,
+                        Modifier.fillMaxWidth(), TextAlign.Center)
+                    Label(labCue?.model.orEmpty(), Muted, 12)
+                }
+                FramedCamera(frame, Modifier.size(114.dp).align(Alignment.CenterHorizontally))
+                TextButton(onClick = { showSamples = true }) { Label("ثبت نمونهٔ موضع", Gold, 14) }
+                if (showSamples) {
+                    AlertDialog(onDismissRequest = { showSamples = false }, title = {
+                        Label("موضع صحیح کدام است؟", Cream, 19, true)
+                    }, text = {
+                        Column {
+                            CameraPose.entries.forEach { candidate ->
+                                TextButton(onClick = {
+                                    labSample = candidate
+                                    showSamples = false
+                                }) { Label(candidate.title, Gold, 15) }
+                            }
+                        }
+                    }, confirmButton = { TextButton(onClick = { showSamples = false }) { Label("بستن", Muted, 13) } })
+                }
+                labSample?.let { wanted ->
+                    OutlinedButton(onClick = { saveLabSample(wanted) }) {
+                        Label("ثبت فریم فعلی · ${wanted.title}", Gold, 14, true)
+                    }
+                }
             }
-            if (testStatus.isNotBlank()) Label(testStatus, Mint, 13)
+            if (testStatus.isNotBlank()) Label(testStatus, Mint, 12)
+            if (labItems.isNotEmpty()) {
+                Label("مدت تشخیص‌ها", Cream, 15, true)
+                labItems.groupBy { it.pose }.entries.forEach { (pose, items) ->
+                    Label("$pose · ${fa(PoseLab.seconds(items.sumOf { it.dwell }))} ثانیه", Muted, 12)
+                }
+                TextButton(onClick = ::exportLabMosaic, enabled = !labExporting) {
+                    Label(if (labExporting) "در حال ساخت…" else "دریافت موزاییک زیرنویس‌دار PNG", Gold, 14, true)
+                }
+            }
+            if (labNote.isNotBlank()) Label(labNote, Mint, 12)
         }
+        PanelCard {
+            Label("آزمون تکبیر · گفتار عربی", Cream, 16, true)
+            if (!modelReady) {
+                OutlinedButton(onClick = ::installSpeechModel, enabled = !modelInstalling) {
+                    Label("دریافت مدل Vosk · ۳۱۸ مگابایت", Gold, 12)
+                }
+            } else OutlinedButton(enabled = testCamera != null && voiceRecording == null, onClick = {
+                if (labListening) stopLabListening() else startLabListening()
+            }) { Label(if (labListening) "توقف آزمون صدا" else "شروع آزمون صدا", Gold, 14) }
+            if (modelNote.isNotBlank()) Label(modelNote, Muted, 12)
+            if (labWord.isNotBlank()) Label(labWord, Mint, 18, true)
+        }
+        DetectionRecordings()
     }
 
     @Composable

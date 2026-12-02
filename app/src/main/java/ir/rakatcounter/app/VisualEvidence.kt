@@ -3,7 +3,7 @@ package ir.rakatcounter.app
 import kotlin.math.abs
 
 internal enum class CameraPose(val title: String) {
-    Stand("قیام"), Bow("رکوع"), Qunut("قنوت"), Sajda("سجده"), Sit("نشستن");
+    Takbir("دست‌ها بالا"), Stand("قیام"), Bow("رکوع"), Qunut("قنوت"), Sajda("سجده"), Sit("نشستن");
 
     companion object {
         fun fromStage(stage: Int): CameraPose = when (stage) {
@@ -19,7 +19,8 @@ internal enum class CameraPose(val title: String) {
 internal data class VisualCue(
     val at: Long, val motion: Float, val lightChange: Float, val usable: Boolean,
     val pose: CameraPose? = null, val confidence: Float = 0f, val stableFor: Long = 0L,
-    val changedAt: Long = 0, val framing: Boolean = false
+    val changedAt: Long = 0, val framing: Boolean = false,
+    val model: String = "", val signature: FloatArray? = null
 ) {
     fun sees(target: CameraPose, threshold: Float = .80f) =
         usable && pose == target && confidence >= threshold && stableFor >= 420

@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class PixelCamera(
@@ -38,6 +39,8 @@ internal class PixelCamera(
     private val interval = 125L
     companion object { const val unavailable = "قرینهٔ تصویر در دسترس نیست." }
     private val evidence = VisualEvidence()
+    private val neural = NeuralPose(context)
+    private var processing = false
     @SuppressLint("MissingPermission")
     fun start() {
         worker.post {
@@ -123,7 +126,7 @@ internal class PixelCamera(
         try {
             input.acquireLatestImage()?.use { image ->
                 val now = SystemClock.elapsedRealtime()
-                if (now < nextAt || !isStillFacingUp()) return
+                if (processing || now < nextAt || !isStillFacingUp()) return
                 nextAt = now + interval
                 val plane = image.planes[0]
                 val w = CameraReplay.width
@@ -151,9 +154,46 @@ internal class PixelCamera(
                     pixels[y * w + x] = plane.buffer.get(offset + row * plane.rowStride + column * plane.pixelStride)
                 }
                 val bitmap = if (preview) previewFrame(image) else null
-                onFrame(evidence.observe(now, pixels, w, h), bitmap, pixels)
+                val fallback = evidence.observe(now, pixels, w, h)
+                processing = true
+                neural.process(modelFrame(image), fallback, pixels, Executor { worker.post(it) }) { cue ->
+                    processing = false
+                    if (!closed.get()) onFrame(cue, bitmap, pixels)
+                }
             }
         } catch (error: Exception) { fail("Camera operation failed", error) }
+    }
+
+    private fun modelFrame(image: Image): Bitmap {
+        val width = image.width
+        val height = image.height
+        val step = maxOf(1, minOf(width, height) / 480)
+        val w = width / step
+        val h = height / step
+        val colors = IntArray(w * h)
+        val (y, u, v) = image.planes
+        val y0 = y.buffer.position()
+        val u0 = u.buffer.position()
+        val v0 = v.buffer.position()
+        for (row in 0 until h) for (col in 0 until w) {
+            val srcX = col * step
+            val srcY = row * step
+            val yi = y0 + srcY * y.rowStride + srcX * y.pixelStride
+            val ui = u0 + srcY / 2 * u.rowStride + srcX / 2 * u.pixelStride
+            val vi = v0 + srcY / 2 * v.rowStride + srcX / 2 * v.pixelStride
+            val l = ((y.buffer.get(yi).toInt() and 255) - 16).coerceAtLeast(0) * 298
+            val a = (u.buffer.get(ui).toInt() and 255) - 128
+            val b = (v.buffer.get(vi).toInt() and 255) - 128
+            val r = ((l + 409 * b + 128) shr 8).coerceIn(0, 255)
+            val g = ((l - 100 * a - 208 * b + 128) shr 8).coerceIn(0, 255)
+            val bl = ((l + 516 * a + 128) shr 8).coerceIn(0, 255)
+            colors[row * w + col] = android.graphics.Color.rgb(r, g, bl)
+        }
+        val bitmap = Bitmap.createBitmap(colors, w, h, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(bitmap, 0, 0, w, h, Matrix().apply {
+            postRotate(orientation.toFloat())
+            postScale(-1f, 1f)
+        }, false)
     }
 
     private fun previewFrame(image: Image): Bitmap {
@@ -189,6 +229,7 @@ internal class PixelCamera(
             stream?.close()
             camera?.close()
             reader?.close()
+            neural.close()
             thread.quitSafely()
         }
     }
