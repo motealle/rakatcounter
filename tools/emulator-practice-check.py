@@ -38,6 +38,11 @@ if version >= 17:
     press("تم تیره")
     print("Light and dark theme switching passed")
 
+if version >= 18:
+    press("ظهر")
+    press("عصر")
+    print("Connected prayer choices are selectable")
+
 if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm", "list", "features").splitlines():
     adb("shell", "pm", "grant", "ir.rakatcounter.app", "android.permission.CAMERA")
     press("حسگرها")
@@ -82,6 +87,8 @@ if version >= 5:
             raise RuntimeError("The live counter did not start at rakat one")
         if version >= 12 and not any("شاهد گذار · دستی" in line for line in shown):
             raise RuntimeError("The live phase display did not show the manual transition evidence")
+        if version >= 18 and lookup("تصویر در دسترس نیست") is None:
+            raise RuntimeError("The live preview did not keep its place when hidden")
         with open("dist/screen.png", "wb") as screenshot:
             subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True)
         if version >= 16:
@@ -105,6 +112,8 @@ if version >= 5:
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")
     press("شمارش")
+    if version >= 18 and lookup("پایان نماز") is None:
+        adb("shell", "input", "swipe", "540", "1470", "540", "1120", "380")
     press("پایان نماز")
     print("Live session correction and timeline passed")
 
