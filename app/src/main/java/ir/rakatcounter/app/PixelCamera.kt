@@ -19,7 +19,7 @@ import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class PixelCamera(
-    context: Context,
+    private val context: Context,
     private val preview: Boolean,
     private val isStillFacingUp: () -> Boolean,
     private val onFrame: (VisualCue, Bitmap?, ByteArray) -> Unit,
@@ -37,7 +37,11 @@ internal class PixelCamera(
     private var orientation = 0
     private val interval = 125L
     companion object { const val unavailable = "قرینهٔ تصویر در دسترس نیست." }
-    private val evidence by lazy { VisualEvidence(PoseSamples(context).matcher()) }
+    private var evidence: VisualEvidence? = null
+
+    fun refreshPatterns() {
+        worker.post { if (!closed.get()) evidence = VisualEvidence(PoseSamples(context).matcher()) }
+    }
     @SuppressLint("MissingPermission")
     fun start() {
         worker.post {
@@ -151,7 +155,8 @@ internal class PixelCamera(
                     pixels[y * w + x] = plane.buffer.get(offset + row * plane.rowStride + column * plane.pixelStride)
                 }
                 val bitmap = if (preview) previewFrame(image) else null
-                onFrame(evidence.observe(now, pixels, w, h), bitmap, pixels)
+                val detector = evidence ?: VisualEvidence(PoseSamples(context).matcher()).also { evidence = it }
+                onFrame(detector.observe(now, pixels, w, h), bitmap, pixels)
             }
         } catch (error: Exception) { fail("Camera operation failed", error) }
     }

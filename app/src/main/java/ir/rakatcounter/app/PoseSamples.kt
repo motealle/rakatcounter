@@ -8,7 +8,19 @@ import java.io.File
 internal class PoseSamples(context: Context) {
     private val folder = File(context.filesDir, "pose-samples")
 
-    fun matcher() = ImagePattern(folder.listFiles().orEmpty().filter { it.extension in extensions }.mapNotNull { file ->
+    private val calibration = File(folder, "guided-v1.raw")
+    val guided get() = calibration.isFile
+
+    fun matcher(): ImagePattern {
+        val pairs = runCatching {
+            DataInputStream(calibration.inputStream().buffered()).use { input ->
+                PoseCalibration.order.flatMap { pose ->
+                    List(3) { pose to ByteArray(CameraReplay.width * CameraReplay.height).also(input::readFully) }
+                }
+            }
+        }.getOrNull()
+        if (pairs != null) return ImagePattern(pairs, calibrated = true)
+        return ImagePattern(folder.listFiles().orEmpty().filter { it.extension in extensions }.mapNotNull { file ->
         runCatching {
             DataInputStream(file.inputStream().buffered()).use { input ->
                 val pose = CameraPose.valueOf(input.readUTF())
@@ -18,6 +30,22 @@ internal class PoseSamples(context: Context) {
             }
         }.getOrNull()
     })
+    }
+
+    fun saveGuided(frames: List<Pair<CameraPose, ByteArray>>): String? {
+        val uncertain = frames.indices.firstOrNull { heldOut ->
+            val other = frames.filterIndexed { index, _ -> index != heldOut }
+            val item = frames[heldOut]
+            ImagePattern(other, calibrated = true).match(item.second) != item.first
+        }
+        if (uncertain != null) return frames[uncertain].first.title
+        require(frames.map { it.first } == PoseCalibration.order.flatMap { pose -> List(3) { pose } })
+        folder.mkdirs()
+        val staging = File(folder, "guided-v1.tmp")
+        staging.outputStream().buffered().use { out -> frames.forEach { out.write(it.second) } }
+        check(staging.renameTo(calibration))
+        return null
+    }
 
     fun save(pose: CameraPose, frame: ByteArray) {
         require(frame.size == CameraReplay.width * CameraReplay.height)

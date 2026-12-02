@@ -536,8 +536,13 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun visualTransition(now: Long): Guess? {
         val cue = currentVision
-        val seen = cue?.pose?.takeIf { cameraReading(it, now) }
         val dwell = now - endedAt
+        val impact = peakedAt >= endedAt && now - peakedAt in 0..1100 && peaked >= .64f
+        val guidedImpact = impact && cue?.model == "نمونهٔ راهنما" && cue.usable &&
+            now - cue.at in 0..550 && cue.stableFor >= 425 && cue.confidence >= .86f &&
+            abs(cue.changedAt - peakedAt) <= 1100
+        val seen = cue?.pose?.takeIf { cameraReading(it, now) || guidedImpact }
+
         val lastVisual = past.lastOrNull()?.guess?.visualAt ?: -1
         val changed = cue != null && cue.changedAt > maxOf(endedAt, lastVisual)
         val freshWord = word?.takeIf { now - wordAt in 0..2300 && wordAt >= endedAt }
@@ -559,7 +564,10 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         val reconciledOpen = opening && seen == CameraPose.Stand && !iqamaActive(now) &&
             dwell >= 7500 && (iqamaEnded || cue.stableFor >= 1800)
-        val direct = raisedHands || seen == targetPose && (if (opening) started || reconciledOpen else changed && dwell >= 650)
+        val startPulse = opening && impact && cue?.model == "نمونهٔ راهنما" &&
+            seen == CameraPose.Stand && !iqamaActive(now) && dwell >= 1500
+        val direct = raisedHands || seen == targetPose &&
+            (if (opening) started || reconciledOpen || startPulse else changed && dwell >= 650)
         val strongAudio = audioMatches && (opening || dwell >= maxOf(1000L,
             baseWindow().mean.atPace(speed.coerceAtMost(125)) * 55 / 100)) &&
             !cameraVeto(now) && (seen == null || seen == targetPose)
@@ -588,11 +596,16 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             offset > 0 -> "تصویر · ${seen?.title} · همگام‌سازی پس از ${offset} گذار"
             reconciledOpen && !started -> "تصویر · قیام پایدار و زمان شروع"
             raisedHands -> "تصویر · بالا بردن هر دو دست در آغاز"
-            observed -> "تصویر · ${seen?.title}" + if (audioMatches) " و ${freshWord?.title ?: "نشانهٔ صوتی"}" else ""
+            observed -> "تصویر · ${seen?.title}" + when {
+                audioMatches -> " و ${freshWord?.title ?: "نشانهٔ صوتی"}"
+                guidedImpact || startPulse -> " و پالس گفتار"
+                else -> ""
+            }
             else -> freshWord?.title ?: "نشانهٔ صوتی شروع"
         }
         val guess = Guess(now, phase, stages[phase], if (observed) cue?.confidence ?: .84f else .80f,
-            cue?.motion ?: 0f, if (audioMatches) .85f else 0f, window().weight(now - endedAt),
+            cue?.motion ?: 0f, if (audioMatches) .85f else if (guidedImpact || startPulse) peaked else 0f,
+            window().weight(now - endedAt),
             false, false, words = words, dwell = now - endedAt, pace = speed,
             visualAt = cue?.at?.takeIf { observed })
         diagnostic = ""

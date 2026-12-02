@@ -76,12 +76,14 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
                 scene.ceiling >= 55 && motion >= .14f && before.ceiling >= ceiling * .73f)) coverStarted = at
         covered = occluded && (covered || at - coverStarted in 0..900)
 
-        val matched = if (!covered && motion <= .16f && width == CameraReplay.width &&
+        val matched = if ((!covered || patterns.calibrated) && motion <= .16f && width == CameraReplay.width &&
             height == CameraReplay.height) patterns.match(pixels) else null
         val pose = when {
-            covered -> CameraPose.Sajda
-            occluded || motion > .18f -> null
+            motion > .18f -> null
             matched != null -> matched
+            patterns.calibrated -> null
+            covered -> CameraPose.Sajda
+            occluded -> null
             !brightEnough -> null
             scene.height in .05f..0.15f && scene.lowerWidth in .09f..0.29f &&
                 scene.middleWidth < .06f -> CameraPose.Sit
@@ -105,8 +107,9 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
         }
         return VisualCue(at, motion, brightness, pose != null, pose, if (pose == null) 0f else .88f,
             stable, changedAt, pose != null || brightEnough && scene.height > .07f, when {
-                covered -> "پوشش قاب پس از حرکت"
+                pose != null && pose == matched && patterns.calibrated -> "نمونهٔ راهنما"
                 pose != null && pose == matched -> "تطبیق نمونهٔ تصویری"
+                covered && pose != null -> "پوشش قاب پس از حرکت"
                 pose != null -> "شکل و موقعیت در قاب"
                 else -> "الگوی مشخصی پیدا نشد"
             })

@@ -100,6 +100,7 @@ class PrayerSession : Service(), SensorEventListener {
     private var vision: VisualCue? = null
     @Volatile private var cameraZ = 0f
     @Volatile private var cameraStill = false
+    @Volatile private var guidedCamera = false
     private var qibla: Double? = null
     private var heading: Double? = null
     private var declination = 0f
@@ -181,7 +182,9 @@ class PrayerSession : Service(), SensorEventListener {
             }
             val tracker = engine ?: return
             cameraZ = vector?.z ?: 0f
-            cameraStill = floor && placement.flatAndStill && now - lastMotion < 1200
+            val monitoringAngle = placement.flatAndStill ||
+                guidedCamera && vector != null && tilt <= 66f && motion < .15f
+            cameraStill = floor && monitoringAngle && now - lastMotion < 1200
             if (!cameraStill && state.value.cameraPreview != null) {
                 state.value = state.value.copy(cameraPreview = null)
             }
@@ -499,6 +502,7 @@ class PrayerSession : Service(), SensorEventListener {
             floor -> "حالت تشخیص · سطح ثابت"
             else -> "حالت تشخیص · همراه بدن"
         }, "start")
+        guidedCamera = canUseCamera && floor && PoseSamples(this).guided
         if (canUseCamera && floor) startCamera(session)
         else if (canUseCamera) state.value = state.value.copy(cameraHint = "قرینهٔ تصویر فقط روی سطح ثابت فعال می‌شود.")
         if (floor && !state.value.microphone) log("روی سطح ثابت · برای ترکیب تصویر و گفتار، میکروفن را مجاز کنید.")
@@ -508,7 +512,7 @@ class PrayerSession : Service(), SensorEventListener {
     private fun startCamera(session: SessionRequest) {
         if (cameraProbe != null) return
         cameraProbe = PixelCamera(this, session.preview, {
-            cameraStill && cameraZ > 6.3f
+            cameraStill && cameraZ > (if (guidedCamera) 3.7f else 6.3f)
         }, { cue, bitmap, luma ->
             handler.post {
                 if (request !== session) return@post

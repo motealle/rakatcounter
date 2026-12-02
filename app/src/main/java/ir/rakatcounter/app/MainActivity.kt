@@ -223,6 +223,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var testStatus by mutableStateOf("")
     private var lab = PoseLab()
     private var labCue by mutableStateOf<VisualCue?>(null)
+    private var poseCalibration by mutableStateOf<PoseCalibration?>(null)
+    private var poseStep by mutableIntStateOf(0)
+    private var poseCountdown by mutableIntStateOf(3)
+    private var calibrationSaving by mutableStateOf(false)
+    private var calibrationReady by mutableStateOf(false)
     private var labLuma: ByteArray? = null
     private var labItems by mutableStateOf<List<PoseLabEntry>>(emptyList())
     private var labUpdatedAt = 0L
@@ -1966,6 +1971,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun stopCameraTest() {
+        poseCalibration = null
         testCamera?.stop()
         testCamera = null
         stopLabListening()
@@ -1983,6 +1989,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             cameraPermission.launch(Manifest.permission.CAMERA)
             return
         }
+        calibrationReady = PoseSamples(this).guided
         lab = PoseLab()
         labItems = emptyList()
         labLuma = null
@@ -1997,6 +2004,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     testFrame = bitmap
                     labCue = cue
                     labLuma = luma
+                    if (poseCalibration != null) {
+                        captureCalibrationFrame(cue.at, luma)
+                        return@runOnUiThread
+                    }
                     val pose = lab.add(cue, luma)
                     if (pose != null || cue.at - labUpdatedAt >= 500) {
                         labUpdatedAt = cue.at
@@ -2025,6 +2036,94 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         })
         testCamera = probe
         probe.start()
+    }
+
+    private fun startPoseCalibration() {
+        if (testCamera == null || testFrame == null || calibrationSaving) return
+        stopLabListening()
+        poseStep = 0
+        poseCountdown = 3
+        labNote = ""
+        poseCalibration = PoseCalibration(SystemClock.elapsedRealtime())
+        calibrationTone(Melody.Begin)
+    }
+
+    private fun calibrationTone(tone: Melody) {
+        if (soundGuide == null) soundGuide = MelodyPlayer(this)
+        soundGuide?.play(tone)
+    }
+
+    private fun captureCalibrationFrame(at: Long, luma: ByteArray) {
+        val training = poseCalibration ?: return
+        val before = training.index
+        training.offer(at, luma)
+        if (training.index == before) return
+        poseStep = training.index
+        poseCountdown = 3
+        if (!training.complete) {
+            calibrationTone(Melody.Sit)
+            return
+        }
+        poseCalibration = null
+        calibrationSaving = true
+        labNote = "در حال بررسی تفاوت چهار نمونه…"
+        val camera = testCamera
+        val samples = training.frames()
+        thread(name = "validate-pose-calibration") {
+            val result = runCatching { PoseSamples(applicationContext).saveGuided(samples) }
+            runOnUiThread {
+                calibrationSaving = false
+                result.onSuccess { uncertain ->
+                    if (uncertain == null) {
+                        calibrationReady = true
+                        if (testCamera === camera && camera != null) {
+                            camera.refreshPatterns()
+                            lab = PoseLab()
+                            labItems = emptyList()
+                            calibrationTone(Melody.Done)
+                        }
+                        labNote = "چهار موضع ثبت شد. حالا با همین قاب حرکت‌ها را امتحان کنید."
+                    } else {
+                        labNote = "نمونهٔ $uncertain از بقیه قابل تفکیک نبود. گوشی را کمی مایل کنید و دوباره بگیرید."
+                    }
+                }.onFailure { labNote = "ذخیرهٔ نمونه‌ها انجام نشد." }
+            }
+        }
+    }
+
+    @Composable
+    private fun GuidedPosePanel() {
+        val training = poseCalibration
+        LaunchedEffect(training) {
+            if (training == null) return@LaunchedEffect
+            while (poseCalibration === training) {
+                val now = SystemClock.elapsedRealtime()
+                poseCountdown = training.remaining(now).toInt()
+                if (training.expired(now)) {
+                    poseCalibration = null
+                    labNote = "برای ${training.pose?.title.orEmpty()} تصویر ثابت کافی ثبت نشد. دوباره آغاز کنید."
+                    break
+                }
+                delay(100)
+            }
+        }
+        val pose = PoseCalibration.order.getOrNull(poseStep)
+        if (training != null && pose != null) {
+            Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Label("${fa(poseStep + 1)} از ۴", Muted, 13)
+                Label(pose.title, Mint, 34, true, Modifier.fillMaxWidth(), TextAlign.Center)
+                Label(if (poseCountdown > 0) "${fa(poseCountdown)} ثانیه تا ثبت" else "همین‌طور ثابت بمانید",
+                    Amber, 18, true)
+                TextButton(onClick = { poseCalibration = null; labNote = "نمونه‌گیری لغو شد." }) {
+                    Label("لغو نمونه‌گیری", Gold, 13)
+                }
+            }
+        } else {
+            Label("ترتیب نمونه‌ها · قیام، رکوع، سجده، نشستن", Muted, 12)
+            Primary(if (calibrationReady) "تکرار نمونه‌گیری چهار موضع" else "نمونه‌گیری چهار موضع",
+                enabled = !calibrationSaving, action = ::startPoseCalibration)
+        }
     }
 
     private fun stopLabListening() {
@@ -2140,7 +2239,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             Primary(if (testCamera == null) "نمایش تصویر دوربین جلو" else "توقف پیش‌نمایش") {
                 if (testCamera == null) startCameraTest() else stopCameraTest()
             }
-            testFrame?.let { frame ->
+            if (testFrame != null) GuidedPosePanel()
+            testFrame?.takeIf { poseCalibration == null }?.let { frame ->
                 val pose = labCue?.pose?.takeIf { (labCue?.stableFor ?: 0) >= 350 }
                 Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2181,6 +2281,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
             if (labNote.isNotBlank()) Label(labNote, Mint, 12)
+            if (calibrationReady && poseCalibration == null && !calibrationSaving) {
+                TextButton(onClick = {
+                    stopCameraTest()
+                    autoPlacement = false
+                    floor = true
+                    cameraEnabled = true
+                    preferences.edit().putBoolean("lab-auto-placement", false)
+                        .putBoolean("lab-floor", true).putBoolean("visual-enabled", true).apply()
+                    tab = 0
+                    startSession(false)
+                }) { Label("شروع نماز با همین قاب", Gold, 14, true) }
+            }
         }
         PanelCard {
             Label("آزمون الگوی تکبیر", Cream, 16, true)
