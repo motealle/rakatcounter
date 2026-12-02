@@ -51,6 +51,9 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private data class Step(val guess: Guess, val vector: Motion?, val cueAt: Long? = null,
         val reading: ReadingState? = null)
     private var currentVision: VisualCue? = null
+    private var middleSitAt = -1L
+    val middleTashahhudSince get() = middleSitAt
+    private val thirdStanding get() = phase == 1 && completed == 2
     private var videoHold = false
     private var iqamaAt = -10000L
     private var qamatAt = -10000L
@@ -243,6 +246,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private fun reset(at: Long) {
         finalSajdaDone = false
         currentVision = null
+        middleSitAt = -1L
         videoHold = false
         endedAt = at
         paceChangedInPhase = false
@@ -280,6 +284,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         TimingWindow(scaled(it.mean), scaled(it.min), scaled(it.max))
     }
     private fun baseWindow(): TimingWindow {
+        if (thirdStanding) return TimingWindow(10_000, 5000, 15_000)
+        if (phase == 0 && completed == 2) return TimingWindow(baseSecondSajda() + 14_000, 11_000, baseSecondSajda() + 17_000)
         val prior = PrayerTiming.measured(phase, completed, first)
             ?: PrayerTiming.window(phase, completed, target, timingProfile)
         val center = when (phase) {
@@ -340,6 +346,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             val iqama = if (iqamaActive(at) || iqamaEnded) (iqamaAt - endedAt + 6500).coerceIn(0L, 50_000L) else 0L
             return endedAt + maxOf(ordinary, iqama)
         }
+        if (thirdStanding) return endedAt + 17_000
+        if (phase == 0 && completed == 2 && middleSitAt >= 0) return middleSitAt + 20_000
         val baseline = if (finalSajdaActive) baseSecondSajda() else baseWindow().mean
         val paced = baseline.atPace(speed.coerceAtMost(115))
         val normal = if (finalSajdaActive) endedAt + paced else
@@ -382,6 +390,9 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     private fun clockForPhase(at: Long): PrayerClock? {
         if (finished) return if (finalSajdaActive) finalSajdaClock() else null
+        if (thirdStanding) return PrayerClock("قیام رکعت سوم", endedAt, endedAt + 10_000, endedAt + 17_000, listOf("رکوع"))
+        if (phase == 0 && completed == 2 && middleSitAt >= 0)
+            return PrayerClock("تشهد رکعت دوم", middleSitAt, middleSitAt + 14_000, middleSitAt + 20_000, listOf("قیام رکعت سوم"))
         val window = window()
         val end = readingEnd(window)
         val deadline = fallbackDeadline(window)
@@ -436,7 +447,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         if (!finalSajdaActive) return null
         currentVision = cue
         if (visualPriority) {
-            val confirmed = cameraReading(CameraPose.Sit, at) && (cue?.changedAt ?: 0) > endedAt
+            val confirmed = (cameraReading(CameraPose.Sit, at) || quickVisual(cue, at)) &&
+                cue?.pose == CameraPose.Sit && cue.changedAt > endedAt
             if (confirmed) {
                 finalSajdaDone = true
                 return "پایان سجده با تصویر"
@@ -534,6 +546,11 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
     }
 
+    private fun quickVisual(cue: VisualCue?, at: Long): Boolean =
+        cue != null && cue.model == "نمونهٔ راهنما" && cue.usable && cue.confidence >= .86f &&
+            cue.pose in listOf(CameraPose.Sajda, CameraPose.Sit, CameraPose.Stand) &&
+            cue.stableFor >= 245 && at - cue.at in 0..500
+
     private fun visualTransition(now: Long): Guess? {
         val cue = currentVision
         val dwell = now - endedAt
@@ -541,7 +558,10 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val guidedImpact = impact && cue?.model == "نمونهٔ راهنما" && cue.usable &&
             now - cue.at in 0..550 && cue.stableFor >= 425 && cue.confidence >= .86f &&
             abs(cue.changedAt - peakedAt) <= 1100
-        val seen = cue?.pose?.takeIf { cameraReading(it, now) || guidedImpact }
+        val fast = quickVisual(cue, now) && (phase in 2..5 || phase == 0 && completed > 0)
+        val seen = cue?.pose?.takeIf { cameraReading(it, now) || guidedImpact || fast }
+        if (phase == 0 && completed == 2 && seen == CameraPose.Sit && cue != null &&
+            cue.changedAt > endedAt && middleSitAt < 0) middleSitAt = cue.changedAt
 
         val lastVisual = past.lastOrNull()?.guess?.visualAt ?: -1
         val changed = cue != null && cue.changedAt > maxOf(endedAt, lastVisual)
@@ -566,13 +586,15 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             dwell >= 7500 && (iqamaEnded || cue.stableFor >= 1800)
         val startPulse = opening && impact && cue?.model == "نمونهٔ راهنما" &&
             seen == CameraPose.Stand && !iqamaActive(now) && dwell >= 1500
-        val direct = raisedHands || seen == targetPose &&
-            (if (opening) started || reconciledOpen || startPulse else changed && dwell >= 650)
-        val strongAudio = audioMatches && (opening || dwell >= maxOf(1000L,
+        val afterTashahhud = middleSitAt < 0 || now - middleSitAt >= 11_000
+        val canExit = afterTashahhud && (!thirdStanding || dwell >= 4500)
+        val direct = raisedHands || seen == targetPose && canExit &&
+            (if (opening) started || reconciledOpen || startPulse else changed && dwell >= (if (fast) 290 else 650))
+        val strongAudio = canExit && audioMatches && (opening || dwell >= maxOf(1000L,
             baseWindow().mean.atPace(speed.coerceAtMost(125)) * 55 / 100)) &&
             !cameraVeto(now) && (seen == null || seen == targetPose)
-        val offset = if (future.isEmpty() && changed && cue != null && cue.stableFor >= 750 &&
-            !cameraVeto(now)) recoveryOffset(seen, dwell, freshWord) else 0
+        val offset = if (future.isEmpty() && changed && cue != null && (cue.stableFor >= 750 || fast) && canExit &&
+            !cameraVeto(now)) recoveryOffset(seen, dwell, freshWord, fast) else 0
 
         if ((!direct && !strongAudio && offset == 0) || future.isNotEmpty()) {
             diagnostic = if (iqamaActive(now)) "اقامه شنیده شد · منتظر تکبیر آغاز"
@@ -619,7 +641,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         return guess
     }
 
-    private fun recoveryOffset(seen: CameraPose?, dwell: Long, heard: PrayerWord?): Int {
+    private fun recoveryOffset(seen: CameraPose?, dwell: Long, heard: PrayerWord?, fast: Boolean): Int {
         if (seen == null || seen == CameraPose.Qunut) return 0
         // Stand repeats twice per rak‘ah and both prostrations look alike.
         // Skip to a repeated pose only where the local order disambiguates it.
@@ -643,6 +665,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             seen == CameraPose.Sajda && heard == PrayerWord.Prostration
         val minimum = when {
             opening -> 6500L
+            fast && phase in 2..3 && seen in listOf(CameraPose.Sajda, CameraPose.Sit) -> 550L
             supports -> 1100L
             else -> maxOf(1700L, baseWindow().mean.atPace(speed.coerceAtMost(125)) * 33 / 100)
         }

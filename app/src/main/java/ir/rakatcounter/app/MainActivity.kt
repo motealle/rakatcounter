@@ -120,6 +120,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var expected by mutableStateOf("")
     private var status by mutableStateOf("")
     private var mode by mutableStateOf(SessionMode.Silent)
+    private var compactMode by mutableStateOf(false)
+    private var showAudioSamples by mutableStateOf(false)
     private var city by mutableIntStateOf(0)
     private var offset by mutableIntStateOf(0)
     private var cityChosen by mutableStateOf(false)
@@ -279,7 +281,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (it) action?.invoke() else {
             sound = "مجوز داده نشد"
             notice = "برای این قابلیت، مجوز میکروفن لازم است."
-            if (tab == 0 && (wearable || autoPlacement || !floor || cameraEnabled) && mode == SessionMode.Silent) action?.invoke()
+            if (tab == 0 && (wearable || autoPlacement || !floor || cameraEnabled) && mode in setOf(SessionMode.Silent, SessionMode.Speaker)) action?.invoke()
         }
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -291,6 +293,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        compactMode = preferences.getBoolean("compact-mode", false)
+        if (preferences.getBoolean("phone-cues", false)) mode = SessionMode.Speaker
         darkPalette = preferences.getBoolean("dark-palette", true)
         updateBars()
         sensors = getSystemService(SensorManager::class.java)
@@ -463,9 +467,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             clock = ZonedDateTime.now(prayerZone)
             prayer = suggestion
         }
-        val selected = if (wearable || prayer == "نافله" || (!autoPlacement && floor)) SessionMode.Silent else mode
+        val selected = if (wearable || prayer == "نافله" || !autoPlacement && floor && mode == SessionMode.Bluetooth)
+            SessionMode.Silent else mode
         val explicitFloor = !wearable && !autoPlacement && floor
-        val detectPlacement = !wearable && autoPlacement && selected == SessionMode.Silent
+        val detectPlacement = !wearable && autoPlacement && selected in setOf(SessionMode.Silent, SessionMode.Speaker)
         val useCamera = !wearable && cameraEnabled && (explicitFloor || detectPlacement)
         if (useCamera && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             retryCameraStart = true
@@ -568,12 +573,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun captureWord(word: PrayerWord) {
         withMicrophone {
-            if (recording != null || recordingWord != null || previewBusy) return@withMicrophone
+            if (recording != null || recordingWord != null || voiceRecording != null || previewBusy) return@withMicrophone
             stopMicrophone()
             stopLabListening()
+            stopVoice = false
             recordingWord = word
             thread(name = "record-prayer-word") {
-                val sample = runCatching { recordCue(5) }.getOrNull()
+                val sample = runCatching { recordCue(8) { !stopVoice } }.getOrNull()
                 val saved = sample != null && runCatching { clips.saveSample(word, sample) }.isSuccess
                 runOnUiThread {
                     recordingWord = null
@@ -590,12 +596,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun captureCue(cue: Cue) {
         withMicrophone {
-            if (recording != null || recordingWord != null || previewBusy) return@withMicrophone
+            if (recording != null || recordingWord != null || voiceRecording != null || previewBusy) return@withMicrophone
             stopMicrophone()
+            stopLabListening()
+            soundGuide?.stop()
+            stopVoice = false
             recording = cue
-            notice = "ذکر را واضح بگویید. سه ثانیه فرصت دارید."
+            notice = "ذکر را بگویید و دکمهٔ توقف را بزنید."
             thread(name = "record-cue") {
-                val sample = runCatching { recordCue() }.getOrNull()
+                val sample = runCatching { recordCue(8) { !stopVoice } }.getOrNull()
                 val saved = sample != null && runCatching { clips.save(cue, sample) }.isSuccess
                 runOnUiThread {
                     recording = null
@@ -825,6 +834,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     @Composable
     private fun Screen() {
         if (wearable) { WearScreen(); return }
+        if (compactMode) { CompactScreen(); return }
+        if (showAudioSamples) AudioSampleDialog()
         if (showPace) PaceDialog()
         val flash = remember { Animatable(0f) }
         val takbirFlash = remember { Animatable(0f) }
@@ -1038,13 +1049,68 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    private fun setCompact(value: Boolean) {
+        compactMode = value
+        preferences.edit().putBoolean("compact-mode", value).apply()
+    }
+
+    @Composable
+    private fun CompactSwitch() {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Switch(checked = compactMode, onCheckedChange = ::setCompact,
+                modifier = Modifier.semantics { contentDescription = "حالت جمع‌وجور" })
+            Label("حالت جمع‌وجور", Cream, 15, true)
+        }
+    }
+
+    @Composable
+    private fun CompactScreen() {
+        Column(Modifier.fillMaxSize().background(Ink).safeDrawingPadding().padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Label("رکعت‌شمار", Cream, 25, true, Modifier.weight(1f))
+                if (!active) TextButton(onClick = { tab = 3 }) { Label("تنظیمات", Gold, 14) }
+            }
+            if (!active && tab == 3) {
+                PanelCard {
+                    CompactSwitch()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = mode == SessionMode.Speaker, onCheckedChange = {
+                            mode = if (it) SessionMode.Speaker else SessionMode.Silent
+                            preferences.edit().putBoolean("phone-cues", it).apply()
+                        })
+                        Label("پخش اذکار از بلندگوی گوشی", Cream, 13)
+                    }
+                }
+                TextButton(onClick = { tab = 0 }) { Label("بازگشت", Gold, 14) }
+            } else if (active) {
+                Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Label(rakatLabel, Gold, 34, true)
+                    Label(position, Cream, 22, true)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(modifier = Modifier.weight(1f), enabled = canUndo,
+                        onClick = { command(PrayerSession.PREVIOUS) }) { Label("عقب", Gold, 16) }
+                    Button(modifier = Modifier.weight(1f), enabled = completed < goal || canRedo || canConfirmSitting,
+                        onClick = { command(PrayerSession.NEXT) }) { Label("جلو", Ink, 16) }
+                }
+                Primary("پایان نماز", action = ::finishSession)
+            } else {
+                PanelCard { PrayerPicker() }
+                Primary("شروع نماز") { startSession(false) }
+                if (position != "آماده") Label(position, Muted, 14)
+            }
+        }
+    }
+
     @Composable
     private fun Counter() {
         if (active && !demo) {
             PanelCard {
                 val icon = if (prayerClock?.title == "قنوت") R.drawable.pose_qunut else when (stage) {
                     1 -> R.drawable.pose_ruku
-                    3, 5 -> if (position == "تشهد و سلام") R.drawable.pose_quud else R.drawable.pose_sajda
+                    3, 5 -> if (position.startsWith("تشهد")) R.drawable.pose_quud else R.drawable.pose_sajda
                     4 -> R.drawable.pose_quud
                     else -> R.drawable.pose_qiyam
                 }
@@ -1068,11 +1134,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
                 val poses = trace?.guesses.orEmpty()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    val onSecondSajda = stage == 5 && position != "تشهد و سلام"
+                    val onSecondSajda = stage == 5 && !position.startsWith("تشهد")
                     PoseCount(R.drawable.pose_qiyam, "رکعت", (completed - if (onSecondSajda) 1 else 0).coerceAtLeast(0))
                     PoseCount(R.drawable.pose_ruku, "رکوع", poses.count { it.stage == 2 })
                     PoseCount(R.drawable.pose_sajda, "سجده", (poses.count { it.stage == 3 || it.stage == 5 } -
-                        if (stage == 3 || stage == 5 && position != "تشهد و سلام") 1 else 0).coerceAtLeast(0))
+                        if (stage == 3 || stage == 5 && !position.startsWith("تشهد")) 1 else 0).coerceAtLeast(0))
                 }
                 prayerClock?.let { UpcomingPrayerTimers(it) }
                 if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
@@ -1185,7 +1251,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun clearPrayerLog() {
-        preferences.edit().remove("last-session-log").remove("last-report").apply()
+        preferences.edit().remove("last-session-log").remove("last-session-lines").remove("last-report").apply()
         PrayerSession.clearDisplayedLog()
         liveLines = emptyList()
         log.clear()
@@ -1330,7 +1396,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun SessionLogPanel() {
-        val lines = liveLines
+        val lines = if (active || liveLines.isNotEmpty()) liveLines else remember {
+            runCatching {
+                val saved = org.json.JSONArray(preferences.getString("last-session-lines", "[]"))
+                List(saved.length()) { index ->
+                    val entry = saved.getJSONArray(index)
+                    SessionLogLine(entry.getLong(0), entry.getString(1), entry.getString(2))
+                }
+            }.getOrDefault(emptyList())
+        }
         val plain = if (lines.isNotEmpty()) lines.joinToString("\n") { it.formatted() }
             else if (!active) preferences.getString("last-session-log", "").orEmpty() else ""
         if (plain.isBlank()) return
@@ -1362,12 +1436,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         "timed" -> Orange
                         "manual" -> Blue
                         "warn" -> Red
-                        "voice" -> Blue
+                        "visual" -> Blue
+                        "voice" -> Purple
                         "phase" -> Gold
                         "start" -> Gold
                         else -> Cream
                     }
-                    Label(fa(line.formatted()), color, 11)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (line.kind == "visual" || line.kind == "voice") LogSourceIcon(line.kind == "visual", color)
+                        Label(fa(line.formatted()), color, 11)
+                    }
                 }
             }
         }
@@ -1589,6 +1667,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun Setup() {
+        PanelCard { CompactSwitch() }
         FirstRakatSettings()
         PanelCard {
             Label("تکبیر و تماس", Cream, 18, true)
@@ -1687,7 +1766,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             Label("شیوهٔ جلسه", Cream, 18, true)
             SessionMode.entries.forEach { choice ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = mode == choice, onClick = { mode = choice })
+                    RadioButton(selected = mode == choice, onClick = {
+                        mode = choice
+                        preferences.edit().putBoolean("phone-cues", choice == SessionMode.Speaker).apply()
+                    })
                     Label(choice.label, Cream, 14)
                 }
             }
@@ -1696,8 +1778,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         PanelCard {
             Label("نمونه‌های صوتی مکبّر", Cream, 18, true)
             Cue.entries.forEach { cue ->
-                OutlinedButton(onClick = { captureCue(cue) }, enabled = recording == null && recordingWord == null && !previewBusy) {
-                    Label(if (recording == cue) "در حال ضبط…" else "ضبط ${cue.label}", Gold, 14)
+                val pcm = remember(cue, clipCount, recording) { clips.input(cue) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Label(cue.label, Cream, 13, modifier = Modifier.weight(1f))
+                    RecordControl(recording == cue, recording == null && recordingWord == null &&
+                        voiceRecording == null && !previewBusy || recording == cue) {
+                        if (recording == cue) stopVoice = true else captureCue(cue)
+                    }
+                    if (pcm != null) TextButton(enabled = recording == null && recordingWord == null, onClick = {
+                        if (soundGuide == null) soundGuide = MelodyPlayer(this@MainActivity)
+                        soundGuide?.play(pcm)
+                    }) { Label("پخش", Mint, 13) }
                 }
             }
             Label("${fa(clipCount)} از ۲ صدای پایه آماده است. صداهای هر حرکت اختیاری‌اند.", Muted, 13)
@@ -2066,7 +2157,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         poseCalibration = null
         calibrationSaving = true
-        labNote = "در حال بررسی تفاوت چهار نمونه…"
+        labNote = "در حال بررسی تفاوت پنج نمونه…"
         val camera = testCamera
         val samples = training.frames()
         thread(name = "validate-pose-calibration") {
@@ -2082,7 +2173,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             labItems = emptyList()
                             calibrationTone(Melody.Done)
                         }
-                        labNote = "چهار موضع ثبت شد. حالا با همین قاب حرکت‌ها را امتحان کنید."
+                        labNote = "پنج موضع ثبت شد. حالا با همین قاب حرکت‌ها را امتحان کنید."
                     } else {
                         labNote = "نمونهٔ $uncertain از بقیه قابل تفکیک نبود. گوشی را کمی مایل کنید و دوباره بگیرید."
                     }
@@ -2111,7 +2202,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (training != null && pose != null) {
             Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Label("${fa(poseStep + 1)} از ۴", Muted, 13)
+                Label("${fa(poseStep + 1)} از ${fa(PoseCalibration.order.size)}", Muted, 13)
                 Label(pose.title, Mint, 34, true, Modifier.fillMaxWidth(), TextAlign.Center)
                 Label(if (poseCountdown > 0) "${fa(poseCountdown)} ثانیه تا ثبت" else "همین‌طور ثابت بمانید",
                     Amber, 18, true)
@@ -2120,8 +2211,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
         } else {
-            Label("ترتیب نمونه‌ها · قیام، رکوع، سجده، نشستن", Muted, 12)
-            Primary(if (calibrationReady) "تکرار نمونه‌گیری چهار موضع" else "نمونه‌گیری چهار موضع",
+            Label("ترتیب نمونه‌ها · قیام، رکوع، سجده، نشستن، قنوت", Muted, 12)
+            Primary(if (calibrationReady) "تکرار نمونه‌گیری پنج موضع" else "نمونه‌گیری پنج موضع",
                 enabled = !calibrationSaving, action = ::startPoseCalibration)
         }
     }
@@ -2232,6 +2323,71 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
+    private fun RecordControl(running: Boolean, enabled: Boolean, action: () -> Unit) {
+        IconButton(onClick = action, enabled = enabled, modifier = Modifier.semantics {
+            contentDescription = if (running) "توقف ضبط" else "شروع ضبط"
+        }) {
+            Canvas(Modifier.size(21.dp)) {
+                val ink = if (enabled) Red else Muted
+                if (running) drawRoundRect(ink, cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                else drawCircle(ink)
+            }
+        }
+    }
+
+    @Composable
+    private fun AudioSampleDialog() {
+        fun dismiss() { if (recordingWord != null) stopVoice = true; showAudioSamples = false }
+        val choices = listOf(PrayerWord.Recitation, PrayerWord.Takbir, PrayerWord.Rise, PrayerWord.Salam,
+            PrayerWord.TasbihSequence, PrayerWord.Salawat, PrayerWord.Rising)
+        AlertDialog(onDismissRequest = ::dismiss, title = { Label("نمونه‌گیری اذکار", Cream, 20, true) },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    choices.forEach { word ->
+                        val ready = remember(word, sampleRevision) { clips.sample(word) != null }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                val name = when (word) {
+                                    PrayerWord.Takbir -> "الله اکبر · تکبیرةالاحرام"
+                                    PrayerWord.TasbihSequence -> "سبحان الله، سبحان الله، سبحان الله"
+                                    else -> word.title
+                                }
+                                Label(name, Cream, 13)
+                                if (ready) Label("نمونه آماده است", Muted, 11)
+                            }
+                            RecordControl(recordingWord == word, recordingWord == null || recordingWord == word) {
+                                if (recordingWord == word) stopVoice = true else captureWord(word)
+                            }
+                        }
+                    }
+                    if (takbirStatus.isNotBlank()) Label(takbirStatus, Mint, 12)
+                }
+            }, confirmButton = { TextButton(onClick = ::dismiss) { Label("بستن", Gold, 14) } })
+    }
+
+    @Composable
+    private fun LogSourceIcon(camera: Boolean, color: Color) {
+        Canvas(Modifier.size(14.dp).semantics {
+            contentDescription = if (camera) "قرینهٔ دوربین" else "قرینهٔ میکروفن"
+        }) {
+            val d = size.width
+            if (camera) {
+                drawRoundRect(color, androidx.compose.ui.geometry.Offset(d * .08f, d * .28f),
+                    Size(d * .66f, d * .44f), androidx.compose.ui.geometry.CornerRadius(d * .12f))
+                drawLine(color, androidx.compose.ui.geometry.Offset(d * .67f, d * .50f),
+                    androidx.compose.ui.geometry.Offset(d * .89f, d * .50f), d * .25f)
+            } else {
+                drawRoundRect(color, androidx.compose.ui.geometry.Offset(d * .36f, d * .05f),
+                    Size(d * .28f, d * .56f), androidx.compose.ui.geometry.CornerRadius(d * .14f))
+                drawArc(color, 0f, 180f, false, androidx.compose.ui.geometry.Offset(d * .21f, d * .26f),
+                    Size(d * .58f, d * .50f), style = Stroke(d * .10f))
+                drawLine(color, androidx.compose.ui.geometry.Offset(d * .5f, d * .73f),
+                    androidx.compose.ui.geometry.Offset(d * .5f, d * .93f), d * .1f)
+            }
+        }
+    }
+
+    @Composable
     private fun CameraTestPanel() {
         var showSamples by remember { mutableStateOf(false) }
         PanelCard {
@@ -2240,6 +2396,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 if (testCamera == null) startCameraTest() else stopCameraTest()
             }
             if (testFrame != null) GuidedPosePanel()
+            if (poseCalibration == null) TextButton(onClick = { showAudioSamples = true }) {
+                Label("نمونه‌گیری صدا", Gold, 14, true)
+            }
             testFrame?.takeIf { poseCalibration == null }?.let { frame ->
                 val pose = labCue?.pose?.takeIf { (labCue?.stableFor ?: 0) >= 350 }
                 Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(14.dp),
@@ -2375,7 +2534,7 @@ private fun TimelineLane(name: String, ink: Color, begin: Long, end: Long,
                 drawLine(Cream.copy(alpha = .38f), Offset(x, 0f), Offset(x, size.height), 1.5f)
             }
         }
-        val labels = listOf("قیام", "رکوع", "برخاستن", "سجده ۱", "نشستن", "سجده ۲", "تشهد", "قنوت")
+        val labels = listOf("قیام", "رکوع", "برخاستن", "سجده ۱", "نشستن", "سجده ۲", "تشهد", "قنوت", "تشهد دوم")
         val width = maxWidth
         events.forEachIndexed { i, guess ->
             val badgeWidth = 69.dp.coerceAtMost(width)

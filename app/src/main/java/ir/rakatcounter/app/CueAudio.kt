@@ -49,7 +49,7 @@ internal class CueClips(context: Context) {
 
     private fun input(name: String): ShortArray? = runCatching {
         val bytes = file(name).readBytes()
-        require(bytes.size in 6400..160000 && bytes.size % 2 == 0)
+        require(bytes.size in 6400..256000 && bytes.size % 2 == 0)
         ShortArray(bytes.size / 2).also {
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it)
         }

@@ -122,7 +122,7 @@ internal class AcousticEvidence(
                         }
                     }
                     speech.append(frame)
-                    if (speechGap >= 6 || speech.size() >= rate * 8) {
+                    if (speechGap >= 6 || speech.size() >= rate * 16) {
                         if (speechFrames >= 3 && lastVoicedAt - speechStart >= 180) {
                             val utterance = Utterance(speech.toByteArray(), speechStart, lastVoicedAt)
                             worker?.execute { if (active) segment?.invoke(utterance) }

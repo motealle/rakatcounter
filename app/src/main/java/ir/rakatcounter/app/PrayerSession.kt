@@ -31,7 +31,7 @@ import java.time.ZonedDateTime
 import kotlin.math.sqrt
 
 internal enum class SessionMode(val label: String) {
-    Silent("شمارش بی‌صدا"), Shadow("آزمون خاموش مکبّر"), Bluetooth("مکبّر بلوتوث")
+    Silent("شمارش با نشانه‌های معمول"), Speaker("پخش اذکار از بلندگوی گوشی"), Shadow("آزمون خاموش مکبّر"), Bluetooth("مکبّر بلوتوث")
 }
 
 internal data class SessionRequest(
@@ -154,6 +154,8 @@ class PrayerSession : Service(), SensorEventListener {
     private var replay: CameraReplay? = null
     private val frames = mutableListOf<Evidence>()
     private val guesses = mutableListOf<Guess>()
+    private var lastPoseCue: VisualCue? = null
+    private var loggedTashahhud = -1L
     private val visualPhases = mutableListOf<Guess>()
 
     private fun trace(floor: Boolean, live: Boolean) = LabRun(traceId, floor,
@@ -204,6 +206,7 @@ class PrayerSession : Service(), SensorEventListener {
             }
             val sample = Evidence(elapsed, motion, tilt, a.level, a.voice, a.noise, proximity, lowLight,
                 vision?.takeIf { cameraStill && elapsed - it.at in 0..500 })
+            logVisualDwell(sample.visual, elapsed)
             val old = state.value
             val reading = tracker.measuredPartAt(elapsed)
             val clock = tracker.clock(elapsed)?.absolute(startedAt) ?: closingClock
@@ -234,7 +237,8 @@ class PrayerSession : Service(), SensorEventListener {
                 sample.visual?.takeIf { tracker.visualPriority && it.sees(CameraPose.Qunut) }?.let {
                     addReviewEvent(7, "قنوت", elapsed, it)
                 }
-                log("قنوت · منتظر تکبیر پایان قنوت یا ذکر رکوع", "phase")
+                log("قنوت · منتظر تکبیر پایان قنوت یا ذکر رکوع",
+                    if (sample.visual?.pose == CameraPose.Qunut) "visual" else "phase")
                 notifyStatus()
             }
             qunutActive = qunut
@@ -247,6 +251,13 @@ class PrayerSession : Service(), SensorEventListener {
                 enterClosing(tracker, now, reason, sample.visual?.takeIf { reason.contains("تصویر") })
             }
             val guess = tracker.update(sample, vector) ?: tracker.timedFallback(elapsed)
+            val middle = tracker.middleTashahhudSince
+            if (middle >= 0 && middle != loggedTashahhud) {
+                loggedTashahhud = middle
+                addReviewEvent(8, "تشهد رکعت دوم", elapsed, sample.visual)
+                log("تصویر · نشستن برای تشهد رکعت دوم", "visual")
+                state.value = state.value.copy(position = "تشهد رکعت دوم")
+            }
             if (guess != null) {
                 lastDiagnostic = ""
                 accepted(guess, tracker, now)
@@ -330,12 +341,12 @@ class PrayerSession : Service(), SensorEventListener {
         waitingFor = null
         wordsEnabled = false
         haptic = getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("haptic-moves", true)
-        if (session.mode == SessionMode.Silent && session.prayer != "نافله" &&
-            getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("melody-enabled", true)) {
+        if (session.prayer != "نافله" && (session.mode == SessionMode.Speaker ||
+                session.mode == SessionMode.Silent && getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("melody-enabled", true))) {
             melody = MelodyPlayer(this)
             val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
             takbirOnTiming = prefs.getBoolean("takbir-timed", true)
-            if (prefs.getBoolean("session-takbir", true)) {
+            if (session.mode == SessionMode.Speaker || prefs.getBoolean("session-takbir", true)) {
                 localTakbir = CueClips(this).let { it.sample(PrayerWord.Takbir) ?: it.input(Cue.Takbir) }
                     ?: bundledTakbir(this)
             }
@@ -453,7 +464,12 @@ class PrayerSession : Service(), SensorEventListener {
             else previous.copy(spokenNotice = SpokenNotice(word, receivedAt))
         val delayed = (receivedAt - startedAt - heard.end).coerceAtLeast(0L)
         log("صدا · ${word.title} · $source · ثبت صدا در ${SessionLogLine(heard.end, "", "").formatted().trim()}",
-            if (delayed > 2500) "warn" else "voice")
+            "voice")
+        val closing = closingClock
+        if (word == PrayerWord.Salam && closing != null && end - closing.start >= 3000 && delayed < 4500) {
+            finish(true, "پایان نماز · الگوی سلام")
+            return
+        }
         engine?.speech(heard.start, heard.end, word, source)
     }
 
@@ -629,7 +645,7 @@ class PrayerSession : Service(), SensorEventListener {
         val estimated = reason == "گذار زمانی"
         val manual = reason == "اصلاح دستی"
         if (cue != null) addReviewEvent(6, "تشهد و سلام", now - startedAt, cue)
-        log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else if (manual) "manual" else "detected")
+        log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else if (manual) "manual" else if (cue != null) "visual" else "detected")
         if (!manual && !(estimated && tracker.visualPriority)) playLocalCue(Melody.Rise, now, estimated, Cue.Sit, cue != null)
         val endingDuration = closingDuration.atPace(tracker.speed)
         closingClock = PrayerClock("تشهد و سلام", now, now + endingDuration)
@@ -666,6 +682,8 @@ class PrayerSession : Service(), SensorEventListener {
         log("${guess.name} · $evidence", when {
             guess.timed -> "warn"
             guess.manual -> "manual"
+            guess.visualAt != null -> "visual"
+            guess.voice >= .8f -> "voice"
             else -> "detected"
         })
         acceptedMoves++
@@ -713,7 +731,7 @@ class PrayerSession : Service(), SensorEventListener {
         var spokenCue = cue
         val recording = localTakbir?.let {
             val storage = CueClips(this)
-            val backup = if (cameraConfirmed) storage.sample(PrayerWord.Takbir) ?: storage.input(Cue.Takbir) else it
+            val backup = if (cameraConfirmed) storage.sample(PrayerWord.Takbir) ?: storage.input(Cue.Takbir) ?: it else it
             storage.input(cue) ?: when (cue) {
                 Cue.Rise -> storage.sample(PrayerWord.Rise)
                 Cue.Stand -> storage.sample(PrayerWord.Rising)
@@ -734,7 +752,7 @@ class PrayerSession : Service(), SensorEventListener {
     }
 
     private fun consider(cue: Cue, mode: SessionMode, now: Long, guess: Guess) {
-        if (mode == SessionMode.Silent) return
+        if (mode != SessionMode.Shadow && mode != SessionMode.Bluetooth) return
         val confirmed = guess.score >= .79f && guess.movement >= .45f && guess.voice >= .65f && gyroAvailable && pocketSince != 0L && now - pocketSince >= 1200L &&
             lastPhrase != 0L && now - lastPhrase in 0..1800 && now - lastCue >= 1200L
         if (mode == SessionMode.Shadow) {
@@ -787,6 +805,26 @@ class PrayerSession : Service(), SensorEventListener {
         getSystemService(NotificationManager::class.java).notify(notificationId, notification())
     }
 
+    private fun logVisualDwell(cue: VisualCue?, now: Long) {
+        val last = lastPoseCue
+        if (cue?.pose != null && cue.usable && cue.stableFor >= 245 && cue.at - cue.changedAt >= 0) {
+            if (last == null || last.pose != cue.pose || cue.changedAt > last.changedAt) {
+                lastPoseCue = null
+                logDwell(last)
+            }
+            lastPoseCue = cue
+        } else if (last != null && (cue == null || now - last.at > 900)) {
+            lastPoseCue = null
+            logDwell(last)
+        }
+    }
+
+    private fun logDwell(cue: VisualCue?) {
+        if (cue?.pose == null || cue.stableFor < 245) return
+        val duration = String.format(java.util.Locale.ROOT, "%.1f", cue.stableFor / 1000.0)
+        log("تصویر · ماندگاری ${cue.pose.title} · $duration ثانیه", "visual")
+    }
+
     private fun log(event: String, kind: String = "info") {
         val now = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0)
         val old = state.value
@@ -807,6 +845,7 @@ class PrayerSession : Service(), SensorEventListener {
     private fun finish(completed: Boolean, message: String) {
         val session = request
         if (session != null) {
+            logVisualDwell(null, SystemClock.elapsedRealtime() - startedAt)
             log(message, "start")
             val result = trace(floor, false)
             runCatching { LabTrace(this).save(result) }
@@ -817,6 +856,9 @@ class PrayerSession : Service(), SensorEventListener {
                     voiceHits, (SystemClock.elapsedRealtime() - startedAt) / 1000)
             }
             val edit = prefs.edit().putString("last-session-log", state.value.lines.joinToString("\n") { it.formatted() })
+                .putString("last-session-lines", org.json.JSONArray(state.value.lines.map {
+                    org.json.JSONArray(listOf(it.elapsed, it.text, it.kind))
+                }).toString())
             if (completed && session.prayer != "نافله") {
                 val key = "done-${ZonedDateTime.now(session.zone).toLocalDate()}"
                 val done = prefs.getStringSet(key, emptySet()).orEmpty()

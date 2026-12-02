@@ -14,7 +14,9 @@ internal class PoseSamples(context: Context) {
     fun matcher(): ImagePattern {
         val pairs = runCatching {
             DataInputStream(calibration.inputStream().buffered()).use { input ->
-                PoseCalibration.order.flatMap { pose ->
+                val poses = if (calibration.length() == 3L * CameraReplay.width * CameraReplay.height * PoseCalibration.legacyOrder.size)
+                    PoseCalibration.legacyOrder else PoseCalibration.order
+                poses.flatMap { pose ->
                     List(3) { pose to ByteArray(CameraReplay.width * CameraReplay.height).also(input::readFully) }
                 }
             }
@@ -23,7 +25,7 @@ internal class PoseSamples(context: Context) {
             runCatching {
                 DataInputStream(file.inputStream().buffered()).use { input ->
                     val pose = CameraPose.valueOf(input.readUTF())
-                    if (pairs != null && pose in PoseCalibration.order && file.lastModified() < calibration.lastModified())
+                    if (pairs != null && pairs.any { it.first == pose } && file.lastModified() < calibration.lastModified())
                         return@use null
                     // Version 21 saved a brightness signature before its raw frame.
                     if (file.extension == "pose") repeat(145) { input.readFloat() }

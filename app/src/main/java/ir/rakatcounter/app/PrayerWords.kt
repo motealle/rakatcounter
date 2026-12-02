@@ -9,15 +9,16 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
     Rise("سمع الله لمن حمده", setOf(2)),
     Tasbih("سبحان الله"),
     TasbihSequence("سه بار سبحان الله"),
-    Salawat("صلوات"),
+    Salawat("رب صل علی محمد و آل محمد"),
     Qunut("دعای قنوت"),
     Rising("بحول الله و قوته اقوم و اقعد", setOf(0)),
+    Salam("السلام علیکم و رحمت الله و برکاته"),
     Bow("ذکر رکوع"),
     Prostration("ذکر سجده");
 
     companion object {
         val samples = listOf(Takbir, Recitation, Rise, Rising, Tasbih, TasbihSequence,
-            Salawat, Qunut, Bow, Prostration, QadQamat, IqamaEnd)
+            Salawat, Salam, Qunut, Bow, Prostration, QadQamat, IqamaEnd)
     }
 }
 

@@ -101,7 +101,7 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
             since = at
         }
         val stable = if (pose == null) 0L else at - since
-        if (pose != null && stable >= 420 && lastStable != pose) {
+        if (pose != null && stable >= (if (patterns.calibrated) 240 else 420) && lastStable != pose) {
             lastStable = pose
             changedAt = since
         }

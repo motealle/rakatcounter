@@ -37,6 +37,7 @@ internal class PoseCalibration(start: Long) {
     }
 
     companion object {
-        val order = listOf(CameraPose.Stand, CameraPose.Bow, CameraPose.Sajda, CameraPose.Sit)
+        val legacyOrder = listOf(CameraPose.Stand, CameraPose.Bow, CameraPose.Sajda, CameraPose.Sit)
+        val order = legacyOrder + CameraPose.Qunut
     }
 }
