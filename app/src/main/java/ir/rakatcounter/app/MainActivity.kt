@@ -1717,14 +1717,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         PanelCard {
             var showGuide by remember { mutableStateOf(false) }
-            Label("گفتار و بازخورد", Cream, 18, true)
+            Label("الگوی صوتی و بازخورد", Cream, 18, true)
             VoiceMode.entries.forEach { choice ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = voiceMode == choice, enabled = enabled, onClick = {
+                    RadioButton(selected = voiceMode == choice, onClick = {
                         voiceMode = choice
                         preferences.edit().putString("voice-strategy", choice.name).apply()
                     })
-                    Label(choice.title, if (enabled) Cream else Muted, 13)
+                    Label(choice.title, Cream, 13)
                 }
             }
             Label("نمونه‌های تشخیص صدای من", Cream, 17, true)
