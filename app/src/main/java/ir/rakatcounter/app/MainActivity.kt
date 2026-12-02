@@ -2145,7 +2145,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         if (voiceRecording == voice) stopVoice = true else recordDetectionVoice(voice)
                     }) { Label(if (voiceRecording == voice) "توقف" else "ضبط", Gold, 13) }
                     if (saved != null) TextButton(enabled = voiceRecording == null, onClick = {
-                        if (soundGuide == null) soundGuide = MelodyPlayer(this)
+                        if (soundGuide == null) soundGuide = MelodyPlayer(this@MainActivity)
                         labMuteUntil = SystemClock.elapsedRealtime() + saved.size * 1000L / rate + 350
                         soundGuide?.play(saved)
                     }) { Label("پخش", Mint, 13) }

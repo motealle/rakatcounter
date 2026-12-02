@@ -3,9 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['release/*.apk', 'release/*/*.b64', 'tools/emulator-check.sh']
+    paths: ['release/*.apk', 'release/*.signature.json', 'release/*/*.b64', 'tools/emulator-check.sh']
 permissions:
   contents: write
+  actions: read
 concurrency:
   group: rakatcounter-ftp-release
   cancel-in-progress: false
@@ -15,6 +16,17 @@ jobs:
     timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
+      - name: Reconstruct signed APK from the CI build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r version _ < release/version.txt
+          patch="release/$version.signature.json"
+          if [[ -f "$patch" && ! -f "release/$version.apk" ]]; then
+            run_id=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["run"]))' "$patch")
+            gh run download "$run_id" --name unsigned-build --dir unsigned-build
+            python3 tools/signed-apk.py restore "$patch" unsigned-build/app-release-unsigned.apk "release/$version.apk"
+          fi
       - name: Verify package and signer
         run: bash tools/verify-release.sh
       - name: Enable KVM for Android emulator

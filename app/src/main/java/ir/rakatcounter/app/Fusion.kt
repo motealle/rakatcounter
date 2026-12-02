@@ -541,7 +541,8 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val lastVisual = past.lastOrNull()?.guess?.visualAt ?: -1
         val changed = cue != null && cue.changedAt > maxOf(endedAt, lastVisual)
         val freshWord = word?.takeIf { now - wordAt in 0..2300 && wordAt >= endedAt }
-        val raisedHands = opening && !iqamaActive(now) && seen == CameraPose.Takbir && changed
+        val raisedHands = opening && !iqamaActive(now) && changed && cue?.pose == CameraPose.Takbir &&
+            cue.stableFor >= 260 && now - cue.at in 0..650
         val started = lexicalStart || (word == PrayerWord.Takbir && now - wordAt in 0..9500 && !iqamaActive(now))
         val targetPose = CameraPose.fromStage(phase)
 
