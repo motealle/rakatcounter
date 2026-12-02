@@ -97,7 +97,6 @@ class PrayerSession : Service(), SensorEventListener {
     private var canUseCamera = false
     private var cameraProbe: PixelCamera? = null
     private var vision: VisualCue? = null
-    private var visualTooDark = false
     @Volatile private var cameraZ = 0f
     @Volatile private var cameraStill = false
     private var qibla: Double? = null
@@ -151,6 +150,7 @@ class PrayerSession : Service(), SensorEventListener {
     private var latestAccelAt = 0L
     private var haptic = false
     private var traceId = ""
+    private var replay: CameraReplay? = null
     private val frames = mutableListOf<Evidence>()
     private val guesses = mutableListOf<Guess>()
 
@@ -162,6 +162,7 @@ class PrayerSession : Service(), SensorEventListener {
             val session = request ?: return
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - startedAt
+            replay?.flush(elapsed)
             val vector = current
             val tilt = vector?.angle(Motion(0f, 0f, 9.81f)) ?: 0f
             val motion = maxOf(if (now - gyroAt < 280) angularSpeed else 0f,
@@ -198,7 +199,7 @@ class PrayerSession : Service(), SensorEventListener {
                 else -> "حالت همراه بدن"
             }
             val sample = Evidence(elapsed, motion, tilt, a.level, a.voice, a.noise, proximity, lowLight,
-                vision?.takeIf { cameraStill && !visualTooDark })
+                vision?.takeIf { cameraStill && elapsed - it.at in 0..500 })
             val old = state.value
             val reading = tracker.measuredPartAt(elapsed)
             val clock = tracker.clock(elapsed)?.absolute(startedAt) ?: closingClock
@@ -322,6 +323,7 @@ class PrayerSession : Service(), SensorEventListener {
         }
         startedAt = SystemClock.elapsedRealtime()
         traceId = System.currentTimeMillis().toString()
+        replay = CameraReplay(cacheDir, traceId)
         recentWords.clear()
         lastPulse = null
         qunutActive = false
@@ -528,11 +530,11 @@ class PrayerSession : Service(), SensorEventListener {
         var cameraLabel = readyText
         cameraProbe = PixelCamera(this, session.preview, {
             cameraStill && cameraZ > 6.3f
-        }, { cue, bitmap ->
+        }, { cue, bitmap, luma ->
             handler.post {
                 if (request !== session) return@post
                 val cueElapsed = cue.copy(at = cue.at - startedAt, changedAt = cue.changedAt - startedAt)
-                visualTooDark = !cue.usable
+                replay?.frame(cueElapsed.at, luma)
                 vision = cueElapsed
                 val title = when {
                     !cue.framing -> "برای دقت بیشتر، گوشی را کمی مایل کنید تا بدن در هاله دیده شود."
@@ -632,6 +634,7 @@ class PrayerSession : Service(), SensorEventListener {
     private fun accepted(guess: Guess, tracker: Fusion, now: Long) {
         val session = request ?: return
         val phase = guess.stage
+        replay?.event(guess.elapsed, now - startedAt)
         guesses.add(guess)
         val paceUpdated = state.value.speed != tracker.speed
         state.value = state.value.copy(completed = tracker.completed, position = guess.name,
@@ -671,7 +674,12 @@ class PrayerSession : Service(), SensorEventListener {
         val cue = when (phase) {
             0 -> if (tracker.completed > 0) Cue.Stand else Cue.Takbir
             1 -> Cue.Bow
-            2 -> Cue.Rise
+            2 -> {
+                val standing = vision?.let { now - startedAt - it.at in 0..500 && it.sees(CameraPose.Stand) } == true
+                val lifted = !floor && hasMotionSensor && guess.movement >= .48f && guess.score >= .79f
+                if (!guess.manual && !guess.timed && (standing || lifted) &&
+                    recentWords.none { it.word == PrayerWord.Rise && now - startedAt - it.end in 0..2200 }) Cue.Rise else Cue.Takbir
+            }
             3 -> Cue.Sajda
             4 -> Cue.Sit
             else -> Cue.Sajda
@@ -688,6 +696,7 @@ class PrayerSession : Service(), SensorEventListener {
 
     private fun playLocalCue(tone: Melody, now: Long, estimated: Boolean, cue: Cue, cameraConfirmed: Boolean = false) {
         val player = melody ?: return
+        var spokenCue = cue
         val recording = localTakbir?.let {
             val storage = CueClips(this)
             val backup = if (cameraConfirmed) storage.sample(PrayerWord.Takbir) ?: storage.input(Cue.Takbir) else it
@@ -695,13 +704,13 @@ class PrayerSession : Service(), SensorEventListener {
                 Cue.Rise -> storage.sample(PrayerWord.Rise)
                 Cue.Stand -> storage.sample(PrayerWord.Rising)
                 else -> null
-            } ?: backup
+            } ?: backup.also { spokenCue = Cue.Takbir }
         }
         if (recording != null && (!estimated || takbirOnTiming)) {
             val percent = state.value.speed.coerceAtLeast(100)
             mutedUntil = now + (recording.size * 1000L / rate).atPace(percent) + 350
             player.play(recording, percent / 100f)
-            val phrase = if (recording !== localTakbir && cue in listOf(Cue.Rise, Cue.Stand)) cue.label else "تکبیر"
+            val phrase = spokenCue.label
             log("پخش $phrase · ${if (estimated) "گذار زمانی" else "گذار تأییدشده"}", "voice")
         } else if (!estimated) {
             mutedUntil = now + 680
@@ -821,6 +830,8 @@ class PrayerSession : Service(), SensorEventListener {
         request = null
         engine = null
         sensors.unregisterListener(this)
+        replay?.flush(SystemClock.elapsedRealtime() - startedAt, finished = true)
+        replay = null
         cameraProbe?.stop()
         cameraProbe = null
         vision = null

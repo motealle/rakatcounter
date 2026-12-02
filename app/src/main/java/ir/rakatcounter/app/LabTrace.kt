@@ -20,7 +20,12 @@ internal class LabTrace(private val context: Context) {
                     rows("samples").map { Evidence(it.getLong(0), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(),
                         it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
                         it.getInt(6).let { v -> if (v < 0) null else v == 1 },
-                        it.getInt(7).let { v -> if (v < 0) null else v == 1 }) },
+                        it.getInt(7).let { v -> if (v < 0) null else v == 1 },
+                        it.optJSONArray(8)?.let { camera ->
+                            VisualCue(it.getLong(0), camera.getDouble(0).toFloat(), camera.getDouble(1).toFloat(),
+                                camera.getBoolean(2), CameraPose.entries.find { it.name == camera.optString(3) },
+                                camera.getDouble(4).toFloat(), framing = camera.optBoolean(5))
+                        }) },
                     rows("guesses").map { Guess(it.getLong(0), it.getInt(1), it.getString(2),
                         it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
                         it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8), it.optBoolean(9), it.optString(10), it.optLong(11), it.optBoolean(12), it.optInt(13, 100).coerceIn(75, 200)) },
@@ -35,7 +40,12 @@ internal class LabTrace(private val context: Context) {
         fun Boolean?.flag() = if (this == null) -1 else if (this) 1 else 0
         val root = JSONObject().put("floor", run.floor).put("target", run.target)
             .put("samples", JSONArray(run.samples.map { JSONArray(listOf(it.elapsed, it.motion.number(),
-                it.tilt.number(), it.sound.number(), it.voice.number(), it.noise.number(), it.near.flag(), it.dark.flag())) }))
+                it.tilt.number(), it.sound.number(), it.voice.number(), it.noise.number(), it.near.flag(), it.dark.flag())).apply {
+                    it.visual?.let { camera ->
+                        put(JSONArray(listOf(camera.motion.number(), camera.lightChange.number(), camera.usable,
+                            camera.pose?.name.orEmpty(), camera.confidence.number(), camera.framing)))
+                    }
+                } }))
             .put("guesses", JSONArray(run.guesses.map { JSONArray(listOf(it.elapsed, it.stage, it.name, it.score.number(),
                 it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket, it.manual, it.words, it.dwell, it.timed, it.pace)) }))
             .put("votes", JSONObject(run.votes))

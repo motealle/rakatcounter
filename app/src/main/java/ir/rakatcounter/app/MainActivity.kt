@@ -7,7 +7,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
 import java.time.ZonedDateTime
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -24,6 +26,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +88,12 @@ private val Cream get() = if (darkPalette) Color(0xFFF2F6F8) else Color(0xFF141E
 private val Gold get() = if (darkPalette) Color(0xFF52E4D1) else Color(0xFF006459)
 private val Muted get() = if (darkPalette) Color(0xFFB6C2CC) else Color(0xFF506572)
 private val Mint get() = if (darkPalette) Color(0xFF8CEBDF) else Color(0xFF087767)
+private val Amber get() = if (darkPalette) Color(0xFFFFD35C) else Color(0xFF805500)
+private val Orange get() = if (darkPalette) Color(0xFFFFAA54) else Color(0xFF8F4600)
+private val Red get() = if (darkPalette) Color(0xFFFF907D) else Color(0xFFA6382C)
+private val Blue get() = if (darkPalette) Color(0xFF9CC9EE) else Color(0xFF245D81)
+private val Purple get() = if (darkPalette) Color(0xFFC6A8DD) else Color(0xFF70508A)
+private val Lime get() = if (darkPalette) Color(0xFFB9D7AA) else Color(0xFF466936)
 private val Sahel = FontFamily(Font(R.font.sahel), Font(R.font.sahel_bold, FontWeight.Bold))
 private val corners = RoundedCornerShape(26.dp)
 private val prayers = linkedMapOf("صبح" to 2, "ظهر" to 4, "عصر" to 4,
@@ -934,7 +947,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val span = (clock.normalEnd - clock.start).coerceAtLeast(1)
         val progress = ((now - clock.start).toFloat() / span).coerceIn(0f, 1f)
         val waiting = clock.deadline != null && progress >= 1f
-        val color = if (waiting) Color(0xFFFFD35C) else Mint
+        val color = if (waiting) Amber else Mint
         Column(Modifier.width(110.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier, contentAlignment = Alignment.Center) {
                 Canvas(Modifier.matchParentSize().semantics { contentDescription = "زمان‌سنج موضع" }) {
@@ -969,7 +982,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         val remaining = (deadline - now).coerceAtLeast(0)
         val fraction = (remaining.toFloat() / (deadline - clock.normalEnd).coerceAtLeast(1)).coerceIn(0f, 1f)
-        val yellow = Color(0xFFFFD35C)
+        val yellow = Amber
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Canvas(Modifier.size(25.dp)) {
                 val inset = 2.dp.toPx()
@@ -1014,11 +1027,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label(position, Cream, 29, true)
                         Label("$rakatLabel · $prayer", Gold, 17, true)
                     }
-                    cameraPreview?.let { FramedCamera(it, Modifier.size(78.dp)) }
                     val clock = prayerClock
                     if (clock != null) PrayerPie(clock, icon, Modifier.size(88.dp))
                     else Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
+                FramedCamera(cameraPreview, Modifier.size(100.dp).align(Alignment.End))
                 val poses = trace?.guesses.orEmpty()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     val onSecondSajda = stage == 5 && position != "تشهد و سلام"
@@ -1092,16 +1105,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (!active) {
             PanelCard {
                 Label("انتخاب نماز", Cream, 16, true)
-                prayers.keys.chunked(3).forEach { group ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (name in group) FilterChip(selected = name == prayer, modifier = Modifier.weight(1f),
-                            onClick = {
-                                manualPrayer = true
-                                if (prayer != name) { prayer = name; completed = 0; position = "آماده"; log.clear() }
-                            }, label = { Label(name, if (name == prayer) Gold else Cream, 13) },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Line))
-                    }
-                }
+                PrayerPicker()
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("خودکار", "داخل جیب", "روی زمین").forEachIndexed { index, title ->
@@ -1161,20 +1165,119 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
-    private fun FramedCamera(bitmap: android.graphics.Bitmap, modifier: Modifier) {
-        val image = remember(bitmap) { bitmap.asImageBitmap() }
-        val glow = if (framed) Color(0xFF5AF79C) else Color(0xFF71DCA3)
-        Box(modifier.clip(CircleShape).border(2.dp, glow, CircleShape)) {
-            Image(image, contentDescription = "تصویر زندهٔ دوربین جلو", modifier = Modifier.matchParentSize(),
-                contentScale = ContentScale.Crop)
-            Canvas(Modifier.matchParentSize()) {
-                val center = Offset(size.width * .5f, size.height * .44f)
-                drawCircle(glow.copy(alpha = .31f), size.minDimension * .093f, center)
-                drawOval(glow.copy(alpha = .24f), Offset(size.width * .35f, size.height * .54f),
-                    Size(size.width * .30f, size.height * .26f))
-                drawOval(glow.copy(alpha = .68f), Offset(size.width * .30f, size.height * .19f),
-                    Size(size.width * .40f, size.height * .66f), style = Stroke(1.6.dp.toPx()))
+    private fun PrayerPicker() {
+        val shape = RoundedCornerShape(14.dp)
+        Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, Line, shape).selectableGroup()) {
+            prayers.keys.chunked(3).forEachIndexed { index, group ->
+                if (index > 0) HorizontalDivider(color = Line)
+                Row {
+                    group.forEachIndexed { cell, name ->
+                        if (cell > 0) Spacer(Modifier.width(1.dp).height(48.dp).background(Line))
+                        val selected = prayer == name
+                        val background = if (selected) {
+                            Brush.verticalGradient(listOf(
+                                if (darkPalette) Color(0xFF121C20) else Color(0xFFD1E5E3),
+                                if (darkPalette) Color(0xFF203630) else Color(0xFFE7F3F0)))
+                        } else Brush.verticalGradient(listOf(Panel, Panel))
+                        Box(Modifier.weight(1f).height(48.dp).background(background)
+                            .selectable(selected, role = Role.RadioButton, onClick = {
+                                manualPrayer = true
+                                if (prayer != name) { prayer = name; completed = 0; position = "آماده"; log.clear() }
+                            }), contentAlignment = Alignment.Center) {
+                            Label(name, if (selected) Gold else Cream, 14, selected)
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    @Composable
+    private fun FramedCamera(bitmap: android.graphics.Bitmap?, modifier: Modifier) {
+        val image = remember(bitmap) { bitmap?.asImageBitmap() }
+        val glow = if (framed) Color(0xFF5AF79C) else Color(0xFF71DCA3)
+        Box(modifier.clip(CircleShape).background(Color.Black)
+            .border(2.dp, if (image != null) glow else Line, CircleShape), contentAlignment = Alignment.Center) {
+            if (image == null) CameraPlaceholder()
+            else {
+                Image(image, contentDescription = "تصویر زندهٔ دوربین جلو", modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop)
+                Canvas(Modifier.matchParentSize()) {
+                    val center = Offset(size.width * .5f, size.height * .44f)
+                    drawCircle(glow.copy(alpha = .31f), size.minDimension * .093f, center)
+                    drawOval(glow.copy(alpha = .24f), Offset(size.width * .35f, size.height * .54f),
+                        Size(size.width * .30f, size.height * .26f))
+                    drawOval(glow.copy(alpha = .68f), Offset(size.width * .30f, size.height * .19f),
+                        Size(size.width * .40f, size.height * .66f), style = Stroke(1.6.dp.toPx()))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun CameraPlaceholder() {
+        val iconInk = Color(0xFF9DAAB2)
+        Canvas(Modifier.size(28.dp).semantics { contentDescription = "تصویر در دسترس نیست" }) {
+            drawRoundRect(iconInk, Offset(size.width * .10f, size.height * .25f),
+                Size(size.width * .80f, size.height * .56f), androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
+                style = Stroke(1.6.dp.toPx()))
+            drawCircle(iconInk, size.minDimension * .14f, Offset(size.width * .50f, size.height * .53f),
+                style = Stroke(1.6.dp.toPx()))
+            drawLine(iconInk, Offset(size.width * .37f, size.height * .15f),
+                Offset(size.width * .63f, size.height * .15f), 1.6.dp.toPx(), StrokeCap.Round)
+        }
+    }
+
+    @Composable
+    private fun TransitionReplay(run: String, at: Long) {
+        var visible by remember { mutableStateOf(false) }
+        var frames by remember(run, at) { mutableStateOf(emptyList<ReplayFrame>()) }
+        var image by remember(run, at) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+        LaunchedEffect(visible, active, run, at) {
+            if (!visible) return@LaunchedEffect
+            if (frames.isEmpty()) {
+                repeat(if (active) 6 else 3) {
+                    if (frames.isEmpty()) {
+                        frames = withContext(Dispatchers.IO) { CameraReplay.read(cacheDir, run, at) }
+                        if (frames.isEmpty()) delay(450L)
+                    }
+                }
+            }
+            if (frames.isEmpty()) return@LaunchedEffect
+            val clip = frames
+            val bitmaps = withContext(Dispatchers.Default) {
+                clip.map { frame ->
+                    val colors = IntArray(frame.luma.size) { i ->
+                        val y = ((frame.luma[i].toInt() and 255) - 16).coerceIn(0, 219) * 255 / 219
+                        android.graphics.Color.rgb(y, y, y)
+                    }
+                    android.graphics.Bitmap.createBitmap(colors, CameraReplay.width, CameraReplay.height,
+                        android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+                }
+            }
+            val epoch = SystemClock.elapsedRealtime()
+            while (true) {
+                val time = (SystemClock.elapsedRealtime() - epoch) % (2 * CameraReplay.halfWindow)
+                val index = clip.indexOfLast { it.at <= time }.coerceAtLeast(0)
+                image = bitmaps[index]
+                val next = clip.getOrNull(index + 1)?.at ?: 2 * CameraReplay.halfWindow
+                delay((next - time).coerceAtLeast(1))
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black)
+                .onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }, contentAlignment = Alignment.Center) {
+                val frame = image
+                if (frame == null) CameraPlaceholder()
+                else Image(frame, "بازپخش تصویری گذار", Modifier.matchParentSize(),
+                    contentScale = ContentScale.FillBounds)
+            }
+            val caption = when {
+                frames.isEmpty() -> "بدون تصویر"
+                frames.first().at > 250 || frames.last().at < 1750 -> "تصویر ناقص"
+                else -> "۲ ثانیه"
+            }
+            Label(caption, Muted, 10)
         }
     }
 
@@ -1214,10 +1317,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 else for (line in lines) {
                     val color = when (line.kind) {
                         "detected" -> Mint
-                        "timed" -> Color(0xFFFFAA54)
-                        "manual" -> Color(0xFF9CC9EE)
-                        "warn" -> Color(0xFFFF907D)
-                        "voice" -> Color(0xFF9CC9EE)
+                        "timed" -> Orange
+                        "manual" -> Blue
+                        "warn" -> Red
+                        "voice" -> Blue
                         "phase" -> Gold
                         "start" -> Gold
                         else -> Cream
@@ -1247,12 +1350,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 val audioTop = window.maxOfOrNull { maxOf(it.sound, it.noise) }?.coerceAtLeast(.015f) ?: .015f
                 LayoutDirectionTimeline {
                     TimelineLane("حرکت", Mint, begin, end, window, visible) { it.motion / 2f }
-                    TimelineLane("زاویه", Color(0xFF9CC9EE), begin, end, window, visible) { it.tilt / 180f }
+                    TimelineLane("زاویه", Blue, begin, end, window, visible) { it.tilt / 180f }
                     TimelineLane("شدت صدا", Gold, begin, end, window, visible) { it.sound / audioTop }
-                    TimelineLane("کف نویز", Color(0xFFC6A8DD), begin, end, window, visible) { it.noise / audioTop }
-                    TimelineLane("دوره‌مندی", Color(0xFFF6BEA9), begin, end, window, visible) { it.voice }
-                    TimelineLane("مجاورت", Color(0xFFB9D7AA), begin, end, window, visible) { if (it.near == true) 1f else 0f }
-                    TimelineLane("تاریکی", Color(0xFFB3B5E6), begin, end, window, visible) { if (it.dark == true) 1f else 0f }
+                    TimelineLane("کف نویز", Purple, begin, end, window, visible) { it.noise / audioTop }
+                    TimelineLane("دوره‌مندی", Orange, begin, end, window, visible) { it.voice }
+                    TimelineLane("مجاورت", Lime, begin, end, window, visible) { if (it.near == true) 1f else 0f }
+                    TimelineLane("نور کم · حسگر روشنایی گوشی", Purple, begin, end, window, visible) {
+                        it.dark?.let { dark -> if (dark) 1f else 0f }
+                    }
+                    if (all.any { it.visual != null }) {
+                        TimelineLane("حرکت در تصویر · دوربین جلو", Mint, begin, end, window, visible) { it.visual?.motion }
+                        TimelineLane("اطمینان تشخیص وضعیت · دوربین جلو", Blue, begin, end, window, visible) {
+                            it.visual?.takeIf { cue -> cue.usable }?.confidence
+                        }
+                    }
                 }
                 Label("${fa((begin/1000).toInt())} تا ${fa((end/1000).toInt())} ثانیه", Muted, 13)
                 val earliest = maxOf(30_000L, all.first().elapsed)
@@ -1275,13 +1386,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }) { Label("خروجی داده و رخدادها", Gold, 14) }
             }
         }
-        if (run != null) run.guesses.asReversed().forEach { guess ->
+        if (run != null) run.guesses.asReversed().forEach { guess -> key(run.id, guess.elapsed, guess.stage) {
             PanelCard {
-                Label("${guess.name} · ثانیهٔ ${fa((guess.elapsed/1000).toInt())}", Cream, 16, true)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Label(guess.name, Cream, 16, true)
+                        Label("ثانیهٔ ${fa((guess.elapsed / 1000.0).toString())}", Muted, 12)
+                    }
+                    TransitionReplay(run.id, guess.elapsed)
+                }
                 Label("امتیاز ${fa((guess.score*100).toInt())} از ۱۰۰ · حرکت ${fa((guess.movement*100).toInt())} · صدا ${fa((guess.voice*100).toInt())} · زمان ${fa((guess.timing*100).toInt())}", Muted, 12)
                 if (guess.repeat) Label("الگوی سه پالس هم‌شکل صوتی", Mint, 12)
                 if (guess.manual) Label("اصلاح دستی", Gold, 12)
-                if (guess.timed) Label("برآورد زمانی · بدون تأیید حسگر", Color(0xFFFFAA54), 12)
+                if (guess.timed) Label("برآورد زمانی · بدون تأیید حسگر", Orange, 12)
                 if (guess.words.isNotBlank()) Label("قرینهٔ واژگانی · ${guess.words}", Mint, 12)
                 if (guess.dwell > 0) Label("مکث ${fa((guess.dwell / 1000.0).toString().take(5))} ثانیه", Muted, 12)
                 if (guess.stage in listOf(2, 4) && !guess.timed && !guess.manual) {
@@ -1296,7 +1414,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                 }
             }
-        }
+        } }
     }
 
     private fun checkUpdate() {
@@ -1768,7 +1886,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         testStatus = "در حال باز کردن دوربین جلو…"
         lateinit var probe: PixelCamera
-        probe = PixelCamera(this, true, { true }, { _, bitmap ->
+        probe = PixelCamera(this, true, { true }, { _, bitmap, _ ->
             runOnUiThread {
                 if (testCamera === probe && tab == 2 && !active) {
                     testFrame = bitmap
@@ -1850,15 +1968,17 @@ private fun LayoutDirectionTimeline(content: @Composable () -> Unit) {
 
 @Composable
 private fun TimelineLane(name: String, ink: Color, begin: Long, end: Long,
-    data: List<Evidence>, events: List<Guess>, value: (Evidence) -> Float) {
+    data: List<Evidence>, events: List<Guess>, value: (Evidence) -> Float?) {
     fun fraction(time: Long) = ((time - begin) / (end - begin).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     Label(name, ink, 12, modifier = Modifier.fillMaxWidth(), align = TextAlign.Right)
     BoxWithConstraints(Modifier.fillMaxWidth().height(54.dp).background(Ink, RoundedCornerShape(10.dp))) {
         Canvas(Modifier.matchParentSize()) {
             data.zipWithNext().forEach { (left, right) ->
-                fun point(it: Evidence) = Offset(fraction(it.elapsed) * size.width,
-                    size.height * (.89f - .46f * value(it).coerceIn(0f, 1f)))
-                drawLine(ink, point(left), point(right), 2f)
+                val l = value(left) ?: return@forEach
+                val r = value(right) ?: return@forEach
+                fun point(sample: Evidence, v: Float) = Offset(fraction(sample.elapsed) * size.width,
+                    size.height * (.89f - .46f * v.coerceIn(0f, 1f)))
+                drawLine(ink, point(left, l), point(right, r), 2f)
             }
             events.forEach { guess ->
                 val x = fraction(guess.elapsed) * size.width

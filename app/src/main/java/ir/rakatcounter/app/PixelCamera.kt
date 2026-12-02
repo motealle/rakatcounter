@@ -22,7 +22,7 @@ internal class PixelCamera(
     context: Context,
     private val preview: Boolean,
     private val isStillFacingUp: () -> Boolean,
-    private val onFrame: (VisualCue, Bitmap?) -> Unit,
+    private val onFrame: (VisualCue, Bitmap?, ByteArray) -> Unit,
     private val onStatus: (String) -> Unit
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
@@ -35,7 +35,7 @@ internal class PixelCamera(
     private var capture: CaptureRequest? = null
     private var nextAt = 0L
     private var orientation = 0
-    private val interval = 100L
+    private val interval = 125L
     companion object { const val unavailable = "قرینهٔ تصویر در دسترس نیست." }
     private val evidence = VisualEvidence()
     fun markPose(pose: CameraPose) {
@@ -130,8 +130,8 @@ internal class PixelCamera(
                 if (now < nextAt || !isStillFacingUp()) return
                 nextAt = now + interval
                 val plane = image.planes[0]
-                val w = 120
-                val h = 90
+                val w = CameraReplay.width
+                val h = CameraReplay.height
                 val pixels = ByteArray(w * h)
                 val offset = plane.buffer.position()
                 val side = minOf(image.width, image.height)
@@ -155,7 +155,7 @@ internal class PixelCamera(
                     pixels[y * w + x] = plane.buffer.get(offset + row * plane.rowStride + column * plane.pixelStride)
                 }
                 val bitmap = if (preview) previewFrame(image) else null
-                onFrame(evidence.observe(now, pixels, w, h), bitmap)
+                onFrame(evidence.observe(now, pixels, w, h), bitmap, pixels)
             }
         } catch (error: Exception) { fail("Camera operation failed", error) }
     }

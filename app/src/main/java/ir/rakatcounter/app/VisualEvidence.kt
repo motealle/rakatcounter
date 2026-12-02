@@ -26,8 +26,8 @@ internal data class VisualCue(
         usable && pose == target && confidence >= threshold && stableFor >= 420
 
     fun supports(stage: Int): Boolean = usable && motion >= .17f && when (stage) {
-        3, 5 -> lightChange <= -.095f || motion >= .38f
-        0, 4 -> lightChange >= .085f || motion >= .38f
+        3, 5 -> (pose == CameraPose.Sajda && confidence >= .72f) || motion >= .38f
+        0, 4 -> (pose == CameraPose.fromStage(stage) && confidence >= .72f) || motion >= .38f
         else -> motion >= .24f
     }
 }
@@ -35,7 +35,7 @@ internal data class VisualCue(
 /** Contrast-normalized regional shape, scene history, and local pose references. */
 internal class VisualEvidence {
     private data class Frame(val rawMean: Float, val contrast: Float, val shape: FloatArray,
-        val shade: Float, val framing: Boolean)
+        val shade: Float, val framing: Boolean, val contours: FloatArray)
     private data class Match(val pose: CameraPose?, val confidence: Float)
     private val templates = mutableMapOf<CameraPose, Frame>()
     private var requested: Pair<CameraPose, Long>? = null
@@ -54,13 +54,14 @@ internal class VisualEvidence {
         val frame = describe(pixels, width, height)
         val before = previous
         previous = frame
-        if (before == null || at - last > 1300) {
+        val continuous = before != null && at - last <= 500
+        if (!continuous) {
             changedAt = 0
             quietSince = at
             runningPose = null
         }
         last = at
-        val motion = before?.let { difference(it, frame) } ?: 0f
+        val motion = before?.takeIf { continuous }?.let { difference(it, frame) } ?: 0f
         if (motion > .11f) {
             changedAt = at
             quietSince = -1
@@ -124,13 +125,16 @@ internal class VisualEvidence {
         }
     }
 
-    private fun difference(a: Frame, b: Frame): Float =
-        (a.shape.indices.sumOf { abs(a.shape[it] - b.shape[it]).toDouble() } /
-            (a.shape.size * 92)).toFloat().coerceIn(0f, 1f)
+    private fun difference(a: Frame, b: Frame): Float {
+        val shape = a.shape.indices.sumOf { abs(a.shape[it] - b.shape[it]).toDouble() } / (a.shape.size * 92)
+        val contour = a.contours.indices.sumOf { abs(a.contours[it] - b.contours[it]).toDouble() } / a.contours.size
+        return (.85 * shape + .15 * contour).toFloat().coerceIn(0f, 1f)
+    }
 
     private fun describe(pixels: ByteArray, width: Int, height: Int): Frame {
         val sums = IntArray(9)
         val counts = IntArray(9)
+        val regionalEdges = IntArray(9)
         var total = 0L
         var energy = 0L
         var edges = 0
@@ -143,8 +147,11 @@ internal class VisualEvidence {
             val bucket = (y * 3 / height) * 3 + x * 3 / width
             sums[bucket] += v
             counts[bucket]++
-            if (x > 0 && abs(v - (pixels[index - 1].toInt() and 255)) > 21) {
+            val horizontal = x > 0 && abs(v - (pixels[index - 1].toInt() and 255)) > 21
+            val vertical = y > 0 && abs(v - (pixels[index - width].toInt() and 255)) > 21
+            if (horizontal || vertical) {
                 edges++
+                regionalEdges[bucket]++
                 if (x in width / 4..width * 3 / 4 && y in height / 7..height * 6 / 7) centerEdges++
             }
         }
@@ -153,6 +160,7 @@ internal class VisualEvidence {
         val center = sums[4].toFloat() / counts[4]
         val shape = FloatArray(9) { (sums[it].toFloat() / counts[it] - mean) * (48f / max(contrast, 17f)) }
         val framing = centerEdges >= pixels.size * .012f && centerEdges >= edges * .23f
-        return Frame(mean, contrast, shape, (center - mean) / max(mean, 26f), framing)
+        val contours = FloatArray(9) { regionalEdges[it].toFloat() / counts[it] }
+        return Frame(mean, contrast, shape, (center - mean) / max(mean, 26f), framing, contours)
     }
 }
