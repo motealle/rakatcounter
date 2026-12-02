@@ -24,8 +24,15 @@ jobs:
           patch="release/$version.signature.json"
           if [[ -f "$patch" && ! -f "release/$version.apk" ]]; then
             run_id=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["run"]))' "$patch")
-            gh run download "$run_id" --name unsigned-build --dir unsigned-build
-            python3 tools/signed-apk.py restore "$patch" unsigned-build/app-release-unsigned.apk "release/$version.apk"
+            if gh run download "$run_id" --name unsigned-build --dir unsigned-build; then
+              python3 tools/signed-apk.py restore "$patch" unsigned-build/app-release-unsigned.apk "release/$version.apk"
+            else
+              read -r _ version_name < release/version.txt
+              gh release download "v$version_name" --pattern "RakatCounter-$version.apk" --dir unsigned-build
+              expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["signed"])' "$patch")
+              echo "$expected  unsigned-build/RakatCounter-$version.apk" | sha256sum --check
+              mv "unsigned-build/RakatCounter-$version.apk" "release/$version.apk"
+            fi
           fi
       - name: Verify package and signer
         run: bash tools/verify-release.sh
