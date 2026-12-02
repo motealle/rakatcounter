@@ -38,10 +38,6 @@ internal class PixelCamera(
     private val interval = 125L
     companion object { const val unavailable = "قرینهٔ تصویر در دسترس نیست." }
     private val evidence = VisualEvidence()
-    fun markPose(pose: CameraPose) {
-        worker.post { if (!closed.get()) evidence.expect(pose, SystemClock.elapsedRealtime()) }
-    }
-
     @SuppressLint("MissingPermission")
     fun start() {
         worker.post {
@@ -138,7 +134,7 @@ internal class PixelCamera(
                 val left = (image.width - side) / 2
                 val top = (image.height - side) / 2
                 for (y in 0 until h) for (x in 0 until w) {
-                    val dx = (x * 2 + 1) * side / (w * 2)
+                    val dx = ((w - 1 - x) * 2 + 1) * side / (w * 2)
                     val dy = (y * 2 + 1) * side / (h * 2)
                     val column = left + when (orientation) {
                         90 -> dy

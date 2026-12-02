@@ -28,7 +28,8 @@ internal class LabTrace(private val context: Context) {
                         }) },
                     rows("guesses").map { Guess(it.getLong(0), it.getInt(1), it.getString(2),
                         it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
-                        it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8), it.optBoolean(9), it.optString(10), it.optLong(11), it.optBoolean(12), it.optInt(13, 100).coerceIn(75, 200)) },
+                        it.getDouble(6).toFloat(), it.getBoolean(7), it.getBoolean(8), it.optBoolean(9), it.optString(10), it.optLong(11), it.optBoolean(12), it.optInt(13, 100).coerceIn(75, 200),
+                        it.optLong(14, -1).takeIf { at -> at >= 0 }) },
                     root.optJSONObject("votes")?.let { votes ->
                         votes.keys().asSequence().associateWith { votes.getInt(it) }
                     }.orEmpty(), root.optInt("target", 4))
@@ -47,7 +48,7 @@ internal class LabTrace(private val context: Context) {
                     }
                 } }))
             .put("guesses", JSONArray(run.guesses.map { JSONArray(listOf(it.elapsed, it.stage, it.name, it.score.number(),
-                it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket, it.manual, it.words, it.dwell, it.timed, it.pace)) }))
+                it.movement.number(), it.voice.number(), it.timing.number(), it.repeat, it.pocket, it.manual, it.words, it.dwell, it.timed, it.pace, it.visualAt ?: -1)) }))
             .put("votes", JSONObject(run.votes))
         val pending = File(store, "${run.id}.tmp")
         pending.writeText(root.toString())

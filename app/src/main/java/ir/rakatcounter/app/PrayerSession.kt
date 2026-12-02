@@ -62,6 +62,7 @@ internal data class SessionView(
     val clock: PrayerClock? = null, val recitation: FirstInterval? = null,
     val extension: String? = null, val transitionEvidence: String? = null, val speed: Int = 100,
     val cameraHint: String = "", val cameraPreview: Bitmap? = null, val framed: Boolean = false,
+    val visualPriority: Boolean = false, val canConfirmSitting: Boolean = false,
     val takbirAt: Long = 0, val spokenNotice: SpokenNotice? = null,
     val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
 )
@@ -153,9 +154,10 @@ class PrayerSession : Service(), SensorEventListener {
     private var replay: CameraReplay? = null
     private val frames = mutableListOf<Evidence>()
     private val guesses = mutableListOf<Guess>()
+    private val visualPhases = mutableListOf<Guess>()
 
     private fun trace(floor: Boolean, live: Boolean) = LabRun(traceId, floor,
-        if (live) frames.takeLast(360) else frames.toList(), guesses.toList(), target = request?.target ?: 4)
+        if (live) frames.takeLast(360) else frames.toList(), (guesses + visualPhases).sortedBy { it.elapsed }, target = request?.target ?: 4)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -215,7 +217,8 @@ class PrayerSession : Service(), SensorEventListener {
             val waiting = clock?.takeIf { it.deadline != null && now >= it.normalEnd }?.title
             if (waiting != waitingFor) {
                 waitingFor = waiting
-                if (waiting != null) log("$waiting · زمان معمول تمام شد؛ انتظار قرینه", "phase")
+                if (waiting != null) log(if (tracker.visualPriority) "$waiting · زمان معمول تمام شد؛ انتظار تأیید دوربین"
+                    else "$waiting · زمان معمول تمام شد؛ انتظار قرینه", "phase")
             }
             if (reading != old.recitation) {
                 if (reading != null) {
@@ -226,7 +229,9 @@ class PrayerSession : Service(), SensorEventListener {
             }
             val qunut = tracker.isQunutActive(elapsed)
             if (qunut && !qunutActive) {
-                if (vision?.pose == CameraPose.Qunut) cameraProbe?.markPose(CameraPose.Qunut)
+                sample.visual?.takeIf { tracker.visualPriority && it.sees(CameraPose.Qunut) }?.let {
+                    addReviewEvent(7, "قنوت", elapsed, it)
+                }
                 log("قنوت · منتظر تکبیر پایان قنوت یا ذکر رکوع", "phase")
                 notifyStatus()
             }
@@ -237,15 +242,7 @@ class PrayerSession : Service(), SensorEventListener {
                 if (frames.size % 3 == 0) state.value = state.value.copy(trace = trace(floor, true), diagnostic = tracker.diagnostic)
             }
             tracker.endFinalSajda(elapsed, sample.visual)?.let { reason ->
-                val estimated = reason == "گذار زمانی"
-                log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else "detected")
-                playLocalCue(Melody.Rise, now, estimated, Cue.Sit, reason.contains("تصویر"))
-                val endingDuration = closingDuration.atPace(tracker.speed)
-                closingClock = PrayerClock("تشهد و سلام", now, now + endingDuration)
-                state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock, extension = null, transitionEvidence = reason)
-                handler.removeCallbacks(finishGrace)
-                handler.postDelayed(finishGrace, endingDuration)
-                notifyStatus()
+                enterClosing(tracker, now, reason, sample.visual?.takeIf { reason.contains("تصویر") })
             }
             val guess = tracker.update(sample, vector) ?: tracker.timedFallback(elapsed)
             if (guess != null) {
@@ -505,7 +502,9 @@ class PrayerSession : Service(), SensorEventListener {
         val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
         val timings = FirstInterval.entries.associateWith { it.load(prefs) }
         val postureTimes = store.postureProfile(floor, timings)
-        val tracker = Fusion(floor, session.target, movement, voice, store.profile(floor), timings, wordsEnabled, postureTimes, paceSetting, wrist = session.wrist)
+        val tracker = Fusion(floor, session.target, movement, voice, store.profile(floor), timings,
+            wordsEnabled, postureTimes, paceSetting, wrist = session.wrist, visualPriority = canUseCamera && floor)
+        state.value = state.value.copy(visualPriority = tracker.visualPriority)
         postureTimes.forEach { (posture, ms) ->
             log("زمان‌بندی آموخته‌شده · ${posture.title} · ${ms / 1000.0} ثانیه", "phase")
         }
@@ -526,8 +525,6 @@ class PrayerSession : Service(), SensorEventListener {
 
     private fun startCamera(session: SessionRequest) {
         if (cameraProbe != null) return
-        val readyText = "قرینهٔ تصویر فعال"
-        var cameraLabel = readyText
         cameraProbe = PixelCamera(this, session.preview, {
             cameraStill && cameraZ > 6.3f
         }, { cue, bitmap, luma ->
@@ -537,10 +534,9 @@ class PrayerSession : Service(), SensorEventListener {
                 replay?.frame(cueElapsed.at, luma)
                 vision = cueElapsed
                 val title = when {
-                    !cue.framing -> "برای دقت بیشتر، گوشی را کمی مایل کنید تا بدن در هاله دیده شود."
-                    !cue.usable -> "$cameraLabel · نور یا بافت ناکافی"
-                    cue.pose != null && cue.stableFor >= 420 -> "تصویر · ${cue.pose.title}"
-                    else -> cameraLabel
+                    cue.pose != null && cue.stableFor >= 625 -> "دوربین: ${cue.pose.title}"
+                    !cue.framing -> "قاب نامطمئن · گوشی رو به بدن باشد"
+                    else -> "دوربین · منتظر تثبیت وضعیت"
                 }
                 val view = state.value
                 if (view.cameraHint != title || view.framed != cue.framing || bitmap != null) {
@@ -550,12 +546,11 @@ class PrayerSession : Service(), SensorEventListener {
         }, { label ->
             handler.post {
                 if (request === session) {
-                    cameraLabel = label
                     vision = null
                     state.value = state.value.copy(cameraHint = label, cameraPreview = null)
                 }
             }
-        }).also { it.start(); it.markPose(CameraPose.Stand) }
+        }).also { it.start() }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -615,20 +610,47 @@ class PrayerSession : Service(), SensorEventListener {
         if (engine == null && forward) configureEngine(session, placement.flatAndStill)
         val tracker = engine ?: return
         if (forward) {
-            tracker.manual(now - startedAt)?.let { accepted(it, tracker, now) }
+            if (tracker.manualFinalSajda()) enterClosing(tracker, now, "اصلاح دستی", null)
+            else tracker.manual(now - startedAt)?.let { accepted(it, tracker, now) }
         } else {
             tracker.undo(now - startedAt) ?: return
             handler.removeCallbacks(finishGrace)
             closingClock = null
-            guesses.removeLastOrNull()
+            guesses.removeLastOrNull()?.let { removed ->
+                visualPhases.removeAll { it.elapsed >= removed.elapsed }
+            }
             acceptedMoves = guesses.size
             val previous = guesses.lastOrNull()
             state.value = state.value.copy(completed = tracker.completed, position = previous?.name ?: "جلسه آماده است",
-                expected = tracker.expected, trace = trace(floor, true), stage = previous?.stage ?: -1, extension = null, transitionEvidence = "اصلاح دستی", clock = tracker.clock(now - startedAt)?.absolute(startedAt),
+                expected = tracker.expected, canConfirmSitting = false, trace = trace(floor, true), stage = previous?.stage ?: -1, extension = null, transitionEvidence = "اصلاح دستی", clock = tracker.clock(now - startedAt)?.absolute(startedAt),
                 revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo, speed = tracker.speed)
             log("اصلاح دستی · بازگشت", "manual")
             notifyStatus()
         }
+    }
+
+    private fun addReviewEvent(stage: Int, title: String, elapsed: Long, cue: VisualCue?) {
+        val guess = Guess(elapsed, stage, title, cue?.confidence ?: 0f, cue?.motion ?: 0f, 0f, 0f,
+            false, false, words = if (cue != null) "تصویر · ${cue.pose?.title.orEmpty()}" else "",
+            pace = state.value.speed, visualAt = cue?.at)
+        visualPhases.add(guess)
+        replay?.event(elapsed, elapsed)
+        state.value = state.value.copy(trace = trace(floor, true))
+    }
+
+    private fun enterClosing(tracker: Fusion, now: Long, reason: String, cue: VisualCue?) {
+        val estimated = reason == "گذار زمانی"
+        val manual = reason == "اصلاح دستی"
+        if (cue != null) addReviewEvent(6, "تشهد و سلام", now - startedAt, cue)
+        log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else if (manual) "manual" else "detected")
+        if (!manual) playLocalCue(Melody.Rise, now, estimated, Cue.Sit, cue != null)
+        val endingDuration = closingDuration.atPace(tracker.speed)
+        closingClock = PrayerClock("تشهد و سلام", now, now + endingDuration)
+        state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock,
+            extension = null, transitionEvidence = reason, canConfirmSitting = false)
+        handler.removeCallbacks(finishGrace)
+        handler.postDelayed(finishGrace, endingDuration)
+        notifyStatus()
     }
 
     private fun accepted(guess: Guess, tracker: Fusion, now: Long) {
@@ -639,8 +661,9 @@ class PrayerSession : Service(), SensorEventListener {
         val paceUpdated = state.value.speed != tracker.speed
         state.value = state.value.copy(completed = tracker.completed, position = guess.name,
             expected = tracker.expected, trace = trace(floor, true), stage = phase, clock = tracker.clock(now - startedAt)?.absolute(startedAt),
-            revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo, speed = tracker.speed)
-        if (paceUpdated) log("سرعت تشخیصی · ${paceText(tracker.speed)} · بر اساس دو فاصلهٔ گفتاری سازگار", "phase")
+            revision = state.value.revision + 1, canUndo = tracker.canUndo, canRedo = tracker.canRedo, speed = tracker.speed,
+            canConfirmSitting = tracker.visualPriority && tracker.finalSajdaActive)
+        if (paceUpdated) log("سرعت تشخیصی · ${paceText(tracker.speed)} · بر اساس فاصلهٔ گذارهای تأییدشده", "phase")
         val evidence = when {
             guess.timed -> "هشدار · گذار پس از پایان مهلت؛ قرینهٔ کافی نبود"
             guess.manual -> "دستی"
@@ -685,9 +708,6 @@ class PrayerSession : Service(), SensorEventListener {
             else -> Cue.Sajda
         }
         val cameraConfirmed = guess.words.startsWith("تصویر ·")
-        if (guess.manual || !guess.timed && guess.words.isNotBlank() && !cameraConfirmed) {
-            cameraProbe?.markPose(CameraPose.fromStage(phase))
-        }
         playLocalCue(tone, now, guess.timed, cue, cameraConfirmed)
         if (!guess.manual && !guess.timed && session.prayer != "نافله") consider(cue, session.mode, now, guess)
         if (tracker.finalSajdaActive) state.value = state.value.copy(expected = "تشهد و سلام")

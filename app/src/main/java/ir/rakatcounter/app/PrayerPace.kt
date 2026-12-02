@@ -14,11 +14,11 @@ internal fun paceText(percent: Int): String =
     if (percent % 100 == 0) "${percent / 100}×"
     else "${percent / 100}٫${(percent % 100).toString().padStart(2, '0').trimEnd('0')}×"
 
-internal class PrayerPace(initial: PaceSetting) {
+internal class PrayerPace(initial: PaceSetting, private val adaptToCamera: Boolean = false) {
     private var setting = initial.bounded()
     private val samples = ArrayDeque<Pair<Int, Double>>()
 
-    val automatic get() = setting.automatic
+    val automatic get() = setting.automatic || adaptToCamera
     var percent = setting.percent
         private set
 

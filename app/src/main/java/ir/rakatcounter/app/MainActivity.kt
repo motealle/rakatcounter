@@ -213,6 +213,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var previewEnabled by mutableStateOf(false)
     private var framed by mutableStateOf(false)
     private var cameraHint by mutableStateOf("")
+    private var visualPriority by mutableStateOf(false)
+    private var canConfirmSitting by mutableStateOf(false)
     private var cameraPreview by mutableStateOf<android.graphics.Bitmap?>(null)
     private val wearable by lazy { isWearable() }
     private var retryCameraStart = false
@@ -328,6 +330,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         placementHint = session.placementHint
                         framed = session.framed
                         cameraHint = session.cameraHint
+                        visualPriority = session.visualPriority
+                        canConfirmSitting = session.canConfirmSitting
                         cameraPreview = session.cameraPreview
                         callsQuiet = session.callsQuiet
                         active = session.active
@@ -1031,7 +1035,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     if (clock != null) PrayerPie(clock, icon, Modifier.size(88.dp))
                     else Image(painterResource(icon), contentDescription = position, modifier = Modifier.size(88.dp))
                 }
-                FramedCamera(cameraPreview, Modifier.size(100.dp).align(Alignment.End))
+                Row(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Label(if (visualPriority) "تأیید با دوربین" else "دوربین جلو", Cream, 13, true)
+                        Label(cameraHint.ifBlank { "تصویر در دسترس نیست" }, Muted, 11)
+                    }
+                    FramedCamera(cameraPreview, Modifier.size(72.dp))
+                }
                 val poses = trace?.guesses.orEmpty()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     val onSecondSajda = stage == 5 && position != "تشهد و سلام"
@@ -1041,7 +1052,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         if (stage == 3 || stage == 5 && position != "تشهد و سلام") 1 else 0).coerceAtLeast(0))
                 }
                 prayerClock?.let { UpcomingPrayerTimers(it) }
-                if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
+                if (waitingForTrigger && visualPriority) Label("منتظر تأیید تصویر · $expected", Amber, 14, true)
+                else if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
                 else Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 14)
                 extensionEvidence?.let { Label("شاهد تمدید · $it", Gold, 13, true) }
                 if (!latestTimed) transitionEvidence?.let { Label("شاهد گذار · $it", Muted, 12) }
@@ -1049,29 +1061,29 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 if (placementHint.isNotBlank()) Label(placementHint, Mint, 13)
                 if (callsQuiet) Label("زنگ و لرزش تماس بی‌صداست", Mint, 13)
                 else if (quietCalls) Label("سکوت تماس اعمال نشده است.", Gold, 13)
-                if (diagnostic.isNotBlank() && completed < goal) Label(diagnostic, Muted, 12)
+                if (diagnostic.isNotBlank() && (completed < goal || canConfirmSitting)) Label(diagnostic, Muted, 12)
                 if (voiceMode.transcript && speechText.isNotBlank()) Label("شنیده شد · $speechText", Muted, 13)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { command(PrayerSession.PREVIOUS) }, enabled = canUndo,
                         modifier = Modifier.weight(1f).heightIn(min = 60.dp)) { Label("عقب", Gold, 20, true) }
                     Button(onClick = { command(PrayerSession.NEXT) },
-                        enabled = completed < goal || canRedo,
+                        enabled = completed < goal || canRedo || canConfirmSitting,
                         modifier = Modifier.weight(1f).heightIn(min = 60.dp)) {
-                        Label(if (canRedo) "انجام دوباره" else "جلو", Ink, 20, true)
+                        Label(when { canRedo -> "انجام دوباره"; canConfirmSitting -> "تأیید نشستن"; else -> "جلو" },
+                            if (completed < goal || canRedo || canConfirmSitting) Ink else Muted, 18, true)
                     }
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { tab = 1 }) { Label("تایم‌لاین زنده", Gold, 14) }
                 TextButton(onClick = { showPace = true }) {
-                    Label("سرعت ${fa(paceText(detectedPace))}", Gold, 13)
+                    Label("${if (visualPriority) "ریتم" else "سرعت"} ${fa(paceText(detectedPace))}", Gold, 13)
                 }
                 TextButton(onClick = ::finishSession) { Label("پایان نماز", Gold, 14) }
             }
             if (mode == SessionMode.Bluetooth) {
                 OutlinedButton(onClick = { command(PrayerSession.MUTE) }) { Label("قطع صدای مکبّر", Gold, 14) }
             }
-            if (cameraHint.isNotBlank()) CameraSessionPanel()
             SessionLogPanel()
             return
         }
@@ -1229,10 +1241,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
-    private fun TransitionReplay(run: String, at: Long) {
+    private fun TransitionReplay(run: String, guess: Guess) {
+        val at = guess.elapsed
         var visible by remember { mutableStateOf(false) }
         var frames by remember(run, at) { mutableStateOf(emptyList<ReplayFrame>()) }
         var image by remember(run, at) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+        var trigger by remember(run, at) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
         LaunchedEffect(visible, active, run, at) {
             if (!visible) return@LaunchedEffect
             if (frames.isEmpty()) {
@@ -1255,6 +1269,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
             }
+            trigger = guess.visualAt?.let { stamp ->
+                val offset = stamp - at + CameraReplay.halfWindow
+                val index = clip.indexOfFirst { it.at == offset }
+                bitmaps.getOrNull(index)
+            }
             val epoch = SystemClock.elapsedRealtime()
             while (true) {
                 val time = (SystemClock.elapsedRealtime() - epoch) % (2 * CameraReplay.halfWindow)
@@ -1264,26 +1283,32 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 delay((next - time).coerceAtLeast(1))
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black)
-                .onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }, contentAlignment = Alignment.Center) {
-                val frame = image
-                if (frame == null) CameraPlaceholder()
-                else Image(frame, "بازپخش تصویری گذار", Modifier.matchParentSize(),
-                    contentScale = ContentScale.FillBounds)
-            }
-            val caption = when {
+        Row(Modifier.fillMaxWidth().onGloballyPositioned { visible = !it.boundsInWindow().isEmpty },
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReplayTile(image, "بازپخش گذار", when {
                 frames.isEmpty() -> "بدون تصویر"
-                frames.first().at > 250 || frames.last().at < 1750 -> "تصویر ناقص"
-                else -> "۲ ثانیه"
-            }
-            Label(caption, Muted, 10)
+                frames.first().at > 250 || frames.last().at < 1750 -> "بخشی از ۲ ثانیه"
+                else -> "۲ ثانیه · تکرار"
+            }, Modifier.weight(1f))
+            ReplayTile(trigger, "فریم تأیید دوربین",
+                if (guess.visualAt == null) "گذار بدون تأیید تصویر"
+                else if (trigger == null) "فریم در دسترس نیست" else "فریم ثبت‌شده",
+                Modifier.weight(1f))
         }
     }
 
     @Composable
-    private fun CameraSessionPanel() {
-        Label(cameraHint, Mint, 13)
+    private fun ReplayTile(image: androidx.compose.ui.graphics.ImageBitmap?, title: String, caption: String, modifier: Modifier) {
+        Column(modifier.background(Ink, RoundedCornerShape(12.dp)).padding(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().aspectRatio(1.34f).clip(RoundedCornerShape(8.dp)).background(Color.Black),
+                contentAlignment = Alignment.Center) {
+                if (image == null) CameraPlaceholder()
+                else Image(image, title, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            }
+            Label(title, Cream, 11, true)
+            Label(caption, Muted, 10)
+        }
     }
 
     @Composable
@@ -1394,13 +1419,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label(guess.name, Cream, 16, true)
                         Label("ثانیهٔ ${fa((guess.elapsed / 1000.0).toString())}", Muted, 12)
                     }
-                    TransitionReplay(run.id, guess.elapsed)
                 }
+                TransitionReplay(run.id, guess)
                 Label("امتیاز ${fa((guess.score*100).toInt())} از ۱۰۰ · حرکت ${fa((guess.movement*100).toInt())} · صدا ${fa((guess.voice*100).toInt())} · زمان ${fa((guess.timing*100).toInt())}", Muted, 12)
                 if (guess.repeat) Label("الگوی سه پالس هم‌شکل صوتی", Mint, 12)
                 if (guess.manual) Label("اصلاح دستی", Gold, 12)
                 if (guess.timed) Label("برآورد زمانی · بدون تأیید حسگر", Orange, 12)
-                if (guess.words.isNotBlank()) Label("قرینهٔ واژگانی · ${guess.words}", Mint, 12)
+                if (guess.words.isNotBlank()) Label(if (guess.visualAt != null) guess.words else "قرینهٔ صوتی · ${guess.words}", Mint, 12)
                 if (guess.dwell > 0) Label("مکث ${fa((guess.dwell / 1000.0).toString().take(5))} ثانیه", Muted, 12)
                 if (guess.stage in listOf(2, 4) && !guess.timed && !guess.manual) {
                     val title = if (guess.stage == 2) "رکوع" else "سجده"
@@ -1985,7 +2010,7 @@ private fun TimelineLane(name: String, ink: Color, begin: Long, end: Long,
                 drawLine(Cream.copy(alpha = .38f), Offset(x, 0f), Offset(x, size.height), 1.5f)
             }
         }
-        val labels = listOf("قیام", "رکوع", "برخاستن", "سجده ۱", "نشستن", "سجده ۲")
+        val labels = listOf("قیام", "رکوع", "برخاستن", "سجده ۱", "نشستن", "سجده ۲", "تشهد", "قنوت")
         val width = maxWidth
         events.forEachIndexed { i, guess ->
             val badgeWidth = 69.dp.coerceAtMost(width)

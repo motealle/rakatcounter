@@ -1,8 +1,6 @@
 package ir.rakatcounter.app
 
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.sqrt
 
 internal enum class CameraPose(val title: String) {
     Stand("قیام"), Bow("رکوع"), Qunut("قنوت"), Sajda("سجده"), Sit("نشستن");
@@ -11,7 +9,8 @@ internal enum class CameraPose(val title: String) {
         fun fromStage(stage: Int): CameraPose = when (stage) {
             1 -> Bow
             3, 5 -> Sajda
-            4 -> Sit
+            4, 6 -> Sit
+            7 -> Qunut
             else -> Stand
         }
     }
@@ -25,142 +24,121 @@ internal data class VisualCue(
     fun sees(target: CameraPose, threshold: Float = .80f) =
         usable && pose == target && confidence >= threshold && stableFor >= 420
 
-    fun supports(stage: Int): Boolean = usable && motion >= .17f && when (stage) {
-        3, 5 -> (pose == CameraPose.Sajda && confidence >= .72f) || motion >= .38f
-        0, 4 -> (pose == CameraPose.fromStage(stage) && confidence >= .72f) || motion >= .38f
-        else -> motion >= .24f
-    }
+    fun supports(stage: Int): Boolean = motion >= .17f && sees(CameraPose.fromStage(stage), .72f)
 }
 
-/** Contrast-normalized regional shape, scene history, and local pose references. */
+/** A floor-facing-up view, using a local ceiling level and the shape of the silhouette. */
 internal class VisualEvidence {
-    private data class Frame(val rawMean: Float, val contrast: Float, val shape: FloatArray,
-        val shade: Float, val framing: Boolean, val contours: FloatArray)
-    private data class Match(val pose: CameraPose?, val confidence: Float)
-    private val templates = mutableMapOf<CameraPose, Frame>()
-    private var requested: Pair<CameraPose, Long>? = null
-    private var previous: Frame? = null
+    private data class Scene(val mean: Float, val ceiling: Int, val shape: FloatArray,
+        val height: Float, val upperWidth: Float, val middleWidth: Float, val lowerWidth: Float,
+        val shoulders: Float,
+        val tipWidth: Float, val darkFraction: Float)
+    private var prior: Scene? = null
+    private var lastAt = 0L
+    private var ceiling = 0f
+    private var candidate: CameraPose? = null
+    private var since = 0L
+    private var lastStable: CameraPose? = null
     private var changedAt = 0L
-    private var quietSince = -1L
-    private var last = 0L
-    private var runningPose: CameraPose? = null
-    private var poseSince = 0L
-
-    fun expect(pose: CameraPose, at: Long) {
-        requested = pose to at
-    }
+    private var covered = false
+    private var coverStarted = -10000L
+    private var foregroundAt = -10000L
 
     fun observe(at: Long, pixels: ByteArray, width: Int, height: Int): VisualCue {
-        val frame = describe(pixels, width, height)
-        val before = previous
-        previous = frame
-        val continuous = before != null && at - last <= 500
-        if (!continuous) {
-            changedAt = 0
-            quietSince = at
-            runningPose = null
+        val scene = describe(pixels, width, height)
+        val before = prior?.takeIf { at - lastAt <= 550 }
+        prior = scene
+        lastAt = at
+        if (before == null) {
+            candidate = null
+            lastStable = null
+            covered = false
+            coverStarted = -10000L
+            foregroundAt = -10000L
         }
-        last = at
-        val motion = before?.takeIf { continuous }?.let { difference(it, frame) } ?: 0f
-        if (motion > .11f) {
-            changedAt = at
-            quietSince = -1
-        } else if (quietSince < 0) quietSince = at
-        val standing = templates[CameraPose.Stand]
-        val usable = (frame.rawMean >= 25f && frame.rawMean <= 235f && frame.contrast >= 12f && frame.framing) ||
-            (standing != null && changedAt > 0 && frame.rawMean >= 14f &&
-                frame.contrast >= 10f && frame.rawMean < standing.rawMean * .64f)
-        if (!usable) {
-            runningPose = null
-            return VisualCue(at, motion, 0f, false, framing = frame.framing)
+        val motion = before?.let { previous ->
+            scene.shape.indices.map { abs(scene.shape[it] - previous.shape[it]) }.average().toFloat()
+        } ?: 0f
+        val brightness = before?.let { (scene.mean - it.mean) / 255f } ?: 0f
+        val exposureShift = before != null && abs(scene.ceiling - before.ceiling) >= 30 && motion < .12f
+        val brightEnough = scene.ceiling >= 95
+        if (brightEnough) {
+            ceiling = if (ceiling == 0f) scene.ceiling.toFloat() else
+                if (scene.ceiling >= ceiling * .73f) ceiling * .985f + scene.ceiling * .015f else ceiling
         }
+        val occluded = ceiling >= 105f && scene.mean < ceiling * .49f &&
+            scene.ceiling < ceiling * .68f && scene.darkFraction >= .58f
+        // A uniform blackout needs a preceding foreground sweep to count as occlusion.
+        if (!occluded && !exposureShift && scene.middleWidth >= .45f && motion >= .13f) foregroundAt = at
+        val approaching = at - foregroundAt in 0..1000
+        if (occluded && !exposureShift && before != null && (approaching ||
+                scene.ceiling >= 55 && motion >= .14f && before.ceiling >= ceiling * .73f)) coverStarted = at
+        covered = occluded && (covered || at - coverStarted in 0..900)
 
-        requested?.let { (pose, since) ->
-            if (at - since > 2600) requested = null
-            else if (quietSince >= 0 && at - quietSince >= 420 &&
-                (pose == CameraPose.Stand || changedAt >= since - 1200)) {
-                if (pose == CameraPose.Stand || standing != null && difference(standing, frame) >= .12f) {
-                    templates[pose] = frame
-                }
-                requested = null
-            }
+        val pose = when {
+            covered -> CameraPose.Sajda
+            !brightEnough || occluded || motion > .18f -> null
+            scene.height <= .12f && scene.lowerWidth < .30f -> CameraPose.Sit
+            scene.height in 0.10f..0.43f && scene.upperWidth < .12f &&
+                scene.lowerWidth >= .15f -> CameraPose.Stand
+            scene.height >= .76f && scene.upperWidth in 0.30f..0.55f &&
+                scene.middleWidth in 0.55f..0.80f && scene.lowerWidth - scene.upperWidth >= .38f &&
+                scene.shoulders - scene.tipWidth < .28f -> CameraPose.Qunut
+            scene.height >= .73f && scene.middleWidth >= .80f &&
+                scene.shoulders - scene.tipWidth >= .24f -> CameraPose.Bow
+            else -> null
         }
-
-        val anchor = templates[CameraPose.Stand]
-        val shade = frame.shade - (anchor?.shade ?: before?.shade ?: frame.shade)
-        val match = classify(frame, anchor, shade)
-        if (match.pose != runningPose) {
-            runningPose = match.pose
-            poseSince = at
+        if (candidate != pose || motion > .16f && pose != CameraPose.Sajda) {
+            candidate = pose
+            since = at
         }
-        val stable = if (quietSince >= 0) (at - maxOf(quietSince, poseSince)).coerceAtLeast(0) else 0
-        return VisualCue(at, motion, shade, true, match.pose, match.confidence, stable,
-            changedAt, frame.framing)
+        val stable = if (pose == null) 0L else at - since
+        if (pose != null && stable >= 420 && lastStable != pose) {
+            lastStable = pose
+            changedAt = since
+        }
+        return VisualCue(at, motion, brightness, pose != null, pose, if (pose == null) 0f else .88f,
+            stable, changedAt, brightEnough && (scene.height > .07f || pose == CameraPose.Sit))
     }
 
-    private fun classify(frame: Frame, standing: Frame?, shade: Float): Match {
-        val ranked = templates.map { (pose, reference) ->
-            pose to (difference(reference, frame) + abs(reference.shade - frame.shade) * .28f)
-        }.sortedBy { it.second }
-        val first = ranked.firstOrNull()
-        if (first != null && first.second < .14f &&
-            (ranked.getOrNull(1)?.second ?: 1f) - first.second > .075f) {
-            return Match(first.first, (.98f - first.second).coerceIn(0f, 1f))
-        }
-        if (standing == null) return Match(null, 0f)
-        val regions = FloatArray(9)
-        for (i in regions.indices) regions[i] = abs(frame.shape[i] - standing.shape[i]) / 95f
-        val center = (regions[1] + regions[4] + regions[7]) / 3
-        val upper = (regions[0] + regions[1] + regions[2]) / 3
-        val lower = (regions[6] + regions[7] + regions[8]) / 3
-        val left = (regions[0] + regions[3]) / 2
-        val right = (regions[2] + regions[5]) / 2
-        return when {
-            shade < -.18f && center > .24f && frame.rawMean < standing.rawMean * .75f -> Match(CameraPose.Sajda, .85f)
-            left > .29f && right > .29f && abs(left - right) < .22f && regions[7] < .24f &&
-                abs(shade) < .13f && frame.rawMean > standing.rawMean * .8f -> Match(CameraPose.Qunut, .79f)
-            upper > .43f && center > .30f && upper > lower * 1.36f && abs(shade) < .28f -> Match(CameraPose.Bow, .84f)
-            lower > .42f && lower > upper * 1.44f && center > .24f -> Match(CameraPose.Sit, .83f)
-            else -> Match(null, 0f)
-        }
-    }
-
-    private fun difference(a: Frame, b: Frame): Float {
-        val shape = a.shape.indices.sumOf { abs(a.shape[it] - b.shape[it]).toDouble() } / (a.shape.size * 92)
-        val contour = a.contours.indices.sumOf { abs(a.contours[it] - b.contours[it]).toDouble() } / a.contours.size
-        return (.85 * shape + .15 * contour).toFloat().coerceIn(0f, 1f)
-    }
-
-    private fun describe(pixels: ByteArray, width: Int, height: Int): Frame {
-        val sums = IntArray(9)
-        val counts = IntArray(9)
-        val regionalEdges = IntArray(9)
-        var total = 0L
-        var energy = 0L
-        var edges = 0
-        var centerEdges = 0
+    private fun describe(pixels: ByteArray, width: Int, height: Int): Scene {
+        val histogram = IntArray(256)
+        var count = 0
+        var total = 0
         for (y in 0 until height) for (x in 0 until width) {
-            val index = y * width + x
-            val v = pixels[index].toInt() and 255
+            val dx = (x + .5f) / width - .5f
+            val dy = (y + .5f) / height - .5f
+            if (dx * dx + dy * dy > .46f * .46f) continue
+            val v = pixels[y * width + x].toInt() and 255
+            histogram[v]++
             total += v
-            energy += v * v
-            val bucket = (y * 3 / height) * 3 + x * 3 / width
-            sums[bucket] += v
-            counts[bucket]++
-            val horizontal = x > 0 && abs(v - (pixels[index - 1].toInt() and 255)) > 21
-            val vertical = y > 0 && abs(v - (pixels[index - width].toInt() and 255)) > 21
-            if (horizontal || vertical) {
-                edges++
-                regionalEdges[bucket]++
-                if (x in width / 4..width * 3 / 4 && y in height / 7..height * 6 / 7) centerEdges++
+            count++
+        }
+        var rank = count * 86 / 100
+        val background = histogram.indices.firstOrNull { rank -= histogram[it]; rank <= 0 } ?: 255
+        val threshold = background - (background * .15f).coerceIn(24f, 35f)
+        val bins = FloatArray(25)
+        val sizes = IntArray(25)
+        val rows = FloatArray(20)
+        val rowSizes = IntArray(20)
+        for (y in height / 20 until height * 19 / 20) for (x in width / 7 until width * 6 / 7) {
+            val row = y * 20 / height
+            val cell = (y * 5 / height) * 5 + x * 5 / width
+            val v = pixels[y * width + x].toInt() and 255
+            sizes[cell]++
+            rowSizes[row]++
+            if (v <= threshold) {
+                rows[row]++
+                bins[cell]++
             }
         }
-        val mean = total.toFloat() / pixels.size
-        val contrast = sqrt((energy.toFloat() / pixels.size - mean * mean).coerceAtLeast(0f))
-        val center = sums[4].toFloat() / counts[4]
-        val shape = FloatArray(9) { (sums[it].toFloat() / counts[it] - mean) * (48f / max(contrast, 17f)) }
-        val framing = centerEdges >= pixels.size * .012f && centerEdges >= edges * .23f
-        val contours = FloatArray(9) { regionalEdges[it].toFloat() / counts[it] }
-        return Frame(mean, contrast, shape, (center - mean) / max(mean, 26f), framing, contours)
+        for (i in rows.indices) rows[i] = rows[i] / rowSizes[i].coerceAtLeast(1)
+        for (i in bins.indices) bins[i] = bins[i] / sizes[i].coerceAtLeast(1)
+        val top = (2..17).firstOrNull { rows[it] >= .13f && rows[it + 1] >= .16f } ?: 19
+        fun mean(from: Int, until: Int) = (from until until).map { rows[it] }.average().toFloat()
+        val tip = mean(top, (top + 2).coerceAtMost(20))
+        return Scene(total.toFloat() / count, background, bins, (19 - top) / 20f,
+            mean(3, 7), mean(8, 13), mean(16, 19), mean(6, 9), tip,
+            histogram.take(100).sum().toFloat() / count)
     }
 }
