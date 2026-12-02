@@ -32,6 +32,31 @@ if [[ -n "$sample_path" ]]; then
     [[ -n "$before" && "$before" == "$after" ]]
     echo 'Existing audio sample bytes survived Android upgrade.'
     adb shell rm "$sample_path"
+    if (( 10#$VERSION >= 20 )); then
+        fixture=$(mktemp -d)
+        python3 - "$fixture" <<'PYFIXTURE'
+import json
+import struct
+import sys
+from pathlib import Path
+
+folder = Path(sys.argv[1])
+(folder / "trace.json").write_text(json.dumps({"floor": True, "samples": [], "guesses": []}))
+for t, reading, planned in [(1000, "قیام", "شروع نماز"), (6000, "رکوع", "سوره")]:
+    fields = [item.encode() for item in (reading, planned)]
+    (folder / f"{t}.frame").write_bytes(
+        struct.pack(">qq", t, 3000) +
+        b"".join(struct.pack(">H", len(item)) + item for item in fields) +
+        bytes(80 if (x + y) % 18 < 9 else 175 for y in range(90) for x in range(120)))
+PYFIXTURE
+        adb shell "mkdir -p $data/files/traces $data/cache/prayer-replays/100"
+        adb push "$fixture/trace.json" "$data/files/traces/100.json"
+        adb push "$fixture/1000.frame" "$data/cache/prayer-replays/100/1000.frame"
+        adb push "$fixture/6000.frame" "$data/cache/prayer-replays/100/6000.frame"
+        adb shell "chown -R $owner $data/files/traces $data/cache/prayer-replays && restorecon -R $data/files/traces $data/cache/prayer-replays"
+        rm -r "$fixture"
+        export CHECK_REVIEW_MOSAIC=1
+    fi
     adb unroot
     adb wait-for-device
 fi

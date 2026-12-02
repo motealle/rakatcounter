@@ -24,6 +24,22 @@ def press(text):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+if os.environ.get("CHECK_REVIEW_MOSAIC") == "1":
+    press("تایم‌لاین")
+    if lookup("موزاییک تشخیص · ۲ فریم") is None:
+        raise RuntimeError("The snapshot mosaic did not load from the last run")
+    press("نمایش")
+    mosaic = list(read_screen().iter("node"))
+    labels = {node.get("text") for node in mosaic}
+    thumbnails = [node for node in mosaic if node.get("content-desc") in {"فریم قیام", "فریم رکوع"}]
+    if len(thumbnails) != 2 or not {"زمان ۰۰:۰۱.۰", "زمان‌بند · سوره", "ماندگاری · ۳.۰ ثانیه"} <= labels:
+        raise RuntimeError("The snapshot images or their time, phase and duration labels are missing")
+    lefts = {re.findall(r"\d+", node.get("bounds", ""))[0] for node in thumbnails}
+    if len(lefts) != 2:
+        raise RuntimeError("The snapshots are not in two columns")
+    press("شمارش")
+    print("Two-column snapshot mosaic and all three timeline labels passed")
+
 if version >= 13:
     press("سرعت خودکار")
     press("نماز سریع ۲×")
