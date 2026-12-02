@@ -995,7 +995,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 if (fraction > 0f) drawArc(yellow, -90f, fraction * 360f, true,
                     Offset(inset, inset), Size(edge, edge))
             }
-            Label("انتظار قرینه · ${fa(((remaining + 999) / 1000).toInt())} ثانیه", yellow, 13, true)
+            Label("${if (visualPriority) "مهلت بررسی" else "انتظار قرینه"} · ${fa(((remaining + 999) / 1000).toInt())} ثانیه", yellow, 13, true)
         }
     }
 
@@ -1039,7 +1039,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Label(if (visualPriority) "تأیید با دوربین" else "دوربین جلو", Cream, 13, true)
-                        Label(cameraHint.ifBlank { "تصویر در دسترس نیست" }, Muted, 11)
+                        Label(cameraHint.ifBlank { "تصویر در دسترس نیست" }, if (visualPriority) Amber else Muted, 12, visualPriority)
                     }
                     FramedCamera(cameraPreview, Modifier.size(72.dp))
                 }
@@ -1052,8 +1052,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         if (stage == 3 || stage == 5 && position != "تشهد و سلام") 1 else 0).coerceAtLeast(0))
                 }
                 prayerClock?.let { UpcomingPrayerTimers(it) }
-                if (waitingForTrigger && visualPriority) Label("منتظر تأیید تصویر · $expected", Amber, 14, true)
-                else if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
+                if (waitingForTrigger) prayerClock?.let { TriggerCountdown(it) }
                 else Label(if (expected == "پایان نماز") "شمارش کامل شد" else "در انتظار $expected", Muted, 14)
                 extensionEvidence?.let { Label("شاهد تمدید · $it", Gold, 13, true) }
                 if (!latestTimed) transitionEvidence?.let { Label("شاهد گذار · $it", Muted, 12) }
@@ -1260,14 +1259,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (frames.isEmpty()) return@LaunchedEffect
             val clip = frames
             val bitmaps = withContext(Dispatchers.Default) {
-                clip.map { frame ->
-                    val colors = IntArray(frame.luma.size) { i ->
-                        val y = ((frame.luma[i].toInt() and 255) - 16).coerceIn(0, 219) * 255 / 219
-                        android.graphics.Color.rgb(y, y, y)
-                    }
-                    android.graphics.Bitmap.createBitmap(colors, CameraReplay.width, CameraReplay.height,
-                        android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
-                }
+                clip.map { replayBitmap(it.luma) }
             }
             trigger = guess.visualAt?.let { stamp ->
                 val offset = stamp - at + CameraReplay.halfWindow
@@ -1357,6 +1349,67 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
+    private fun SnapshotMosaic(run: String) {
+        var entries by remember(run) { mutableStateOf(emptyList<ReviewFrame>()) }
+        var expanded by remember(run) { mutableStateOf(false) }
+        LaunchedEffect(run, active) {
+            do {
+                entries = withContext(Dispatchers.IO) { CameraReplay.reviewFrames(cacheDir, run) }
+                if (!active && entries.isEmpty()) {
+                    delay(450)
+                    entries = withContext(Dispatchers.IO) { CameraReplay.reviewFrames(cacheDir, run) }
+                }
+                if (active) delay(1500)
+            } while (active)
+        }
+        if (entries.isEmpty()) return
+        PanelCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Label("موزاییک تشخیص · ${fa(entries.size)} فریم", Cream, 16, true, Modifier.weight(1f))
+                TextButton(onClick = { expanded = !expanded }) {
+                    Label(if (expanded) "جمع‌کردن" else "نمایش", Gold, 13)
+                }
+            }
+            if (expanded) entries.chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { frame -> key(frame.at) { SnapshotTile(frame, Modifier.weight(1f)) } }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SnapshotTile(frame: ReviewFrame, modifier: Modifier) {
+        val image = remember(frame.at) { replayBitmap(frame.luma) }
+        val ink = Color(0xFFF4F6F7)
+        val shape = RoundedCornerShape(12.dp)
+        Column(modifier.clip(shape).background(Color(0xFF20252B)).border(1.dp, Color(0xFF434D53), shape)) {
+            Image(image, "فریم ${frame.reading}", Modifier.fillMaxWidth().aspectRatio(4f / 3), contentScale = ContentScale.Crop)
+            Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Label(frame.reading, Color(0xFFFFD35C), 12, true)
+                Label("زمان ${shortClock(frame.at)}", ink, 11)
+                Label("زمان‌بند · ${frame.scheduled}", ink, 11)
+                Label("ماندگاری · ${fa(String.format(Locale.ROOT, "%.1f", frame.dwell / 1000.0))} ثانیه", ink, 11)
+            }
+        }
+    }
+
+    private fun shortClock(millis: Long): String {
+        val sec = millis / 1000
+        return fa(String.format(Locale.ROOT, "%02d:%02d.%01d", sec / 60, sec % 60, millis / 100 % 10))
+    }
+
+    private fun replayBitmap(luma: ByteArray): androidx.compose.ui.graphics.ImageBitmap {
+        val colors = IntArray(luma.size) { i ->
+            val y = ((luma[i].toInt() and 255) - 16).coerceIn(0, 219) * 255 / 219
+            android.graphics.Color.rgb(y, y, y)
+        }
+        return android.graphics.Bitmap.createBitmap(colors, CameraReplay.width, CameraReplay.height,
+            android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+
+    @Composable
     private fun Timeline() {
         val run = trace
         PanelCard {
@@ -1411,6 +1464,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }) { Label("خروجی داده و رخدادها", Gold, 14) }
             }
         }
+        if (run != null) SnapshotMosaic(run.id)
         if (run != null) run.guesses.asReversed().forEach { guess -> key(run.id, guess.elapsed, guess.stage) {
             PanelCard {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

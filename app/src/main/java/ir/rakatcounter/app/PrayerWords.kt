@@ -2,6 +2,9 @@ package ir.rakatcounter.app
 
 internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySet()) {
     Takbir("الله اکبر", setOf(0, 1, 3, 4, 5)),
+    Iqama("اذکار اقامه"),
+    IqamaEnd("پایان اقامه"),
+    QadQamat("قد قامت الصلاة"),
     Recitation("بسم الله الرحمن الرحیم"),
     Rise("سمع الله لمن حمده", setOf(2)),
     Tasbih("سبحان الله"),
@@ -21,6 +24,9 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
                 .replace('ي','ی').replace('ك','ک').replace(Regex("[^\\p{L}]"), "")
             return tokens.findAll(normalized).map { found ->
                 when {
+                    found.value.startsWith("قدقامت") -> QadQamat
+                    found.value.startsWith("اشهد") || found.value.startsWith("حیعلی") -> Iqama
+                    found.value == "لاالهالاالله" -> IqamaEnd
                     found.value.startsWith("سمع") -> Rise
                     found.value.startsWith("بحول") -> Rising
                     found.value.startsWith("اللهمصل") -> Salawat
@@ -34,7 +40,7 @@ internal enum class PrayerWord(val title: String, val stages: Set<Int> = emptySe
             }.toList()
         }
 
-        private val tokens = Regex("سمعاللهلمنحمده|بحولاللهوقوته[ا]?قومو[ا]?قعد|ربنااتنافیدنیا|ربنااتنافیالدنیا|ربنااغفرلنا|اللهماغفرلنا|اللهمصلعلیمحمد(?:و(?:ال)?محمد)?|سبحانربیالعظیم|سبحانربیالاعلی|سبحانالله|بسمالله(?:الرحمنالرحیم)?|الله(?:و)?اکبر")
+        private val tokens = Regex("قدقامتالصلا[ةه]|اشهدان(?:لاالهالاالله|محمدارسولالله|علیا(?:ولیالله|حجتالله))|حیعلی(?:الصلا[ةه]|الفلاح|خیرالعمل)|لاالهالاالله|سمعاللهلمنحمده|بحولاللهوقوته[ا]?قومو[ا]?قعد|ربنااتنافیدنیا|ربنااتنافیالدنیا|ربنااغفرلنا|اللهماغفرلنا|اللهمصلعلیمحمد(?:و(?:ال)?محمد)?|سبحانربیالعظیم|سبحانربیالاعلی|سبحانالله|بسمالله(?:الرحمنالرحیم)?|الله(?:و)?اکبر")
     }
 }
 

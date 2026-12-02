@@ -217,7 +217,7 @@ class PrayerSession : Service(), SensorEventListener {
             val waiting = clock?.takeIf { it.deadline != null && now >= it.normalEnd }?.title
             if (waiting != waitingFor) {
                 waitingFor = waiting
-                if (waiting != null) log(if (tracker.visualPriority) "$waiting · زمان معمول تمام شد؛ انتظار تأیید دوربین"
+                if (waiting != null) log(if (tracker.visualPriority) "$waiting · زمان معمول تمام شد؛ بررسی قرائن تا سقف انتظار"
                     else "$waiting · زمان معمول تمام شد؛ انتظار قرینه", "phase")
             }
             if (reading != old.recitation) {
@@ -532,6 +532,7 @@ class PrayerSession : Service(), SensorEventListener {
                 if (request !== session) return@post
                 val cueElapsed = cue.copy(at = cue.at - startedAt, changedAt = cue.changedAt - startedAt)
                 replay?.frame(cueElapsed.at, luma)
+                engine?.let { replay?.reviewFrame(cueElapsed, it.reviewClock(cueElapsed.at), luma) }
                 vision = cueElapsed
                 val title = when {
                     cue.pose != null && cue.stableFor >= 625 -> "دوربین: ${cue.pose.title}"
@@ -643,7 +644,7 @@ class PrayerSession : Service(), SensorEventListener {
         val manual = reason == "اصلاح دستی"
         if (cue != null) addReviewEvent(6, "تشهد و سلام", now - startedAt, cue)
         log("پایان سجدهٔ پایانی · $reason", if (estimated) "warn" else if (manual) "manual" else "detected")
-        if (!manual) playLocalCue(Melody.Rise, now, estimated, Cue.Sit, cue != null)
+        if (!manual && !(estimated && tracker.visualPriority)) playLocalCue(Melody.Rise, now, estimated, Cue.Sit, cue != null)
         val endingDuration = closingDuration.atPace(tracker.speed)
         closingClock = PrayerClock("تشهد و سلام", now, now + endingDuration)
         state.value = state.value.copy(position = "تشهد و سلام", expected = "پایان نماز", clock = closingClock,
@@ -656,6 +657,11 @@ class PrayerSession : Service(), SensorEventListener {
     private fun accepted(guess: Guess, tracker: Fusion, now: Long) {
         val session = request ?: return
         val phase = guess.stage
+        val inferred = tracker.takeRecoveredSteps()
+        if (inferred.isNotEmpty()) {
+            guesses.addAll(inferred)
+            log("همگام‌سازی · ${inferred.size} گذار بازسازی شد", "warn")
+        }
         replay?.event(guess.elapsed, now - startedAt)
         guesses.add(guess)
         val paceUpdated = state.value.speed != tracker.speed
@@ -708,7 +714,9 @@ class PrayerSession : Service(), SensorEventListener {
             else -> Cue.Sajda
         }
         val cameraConfirmed = guess.words.startsWith("تصویر ·")
-        playLocalCue(tone, now, guess.timed, cue, cameraConfirmed)
+        if (!(tracker.visualPriority && (guess.timed || inferred.isNotEmpty() ||
+                guess.words.contains("زمان شروع"))))
+            playLocalCue(tone, now, guess.timed, cue, cameraConfirmed)
         if (!guess.manual && !guess.timed && session.prayer != "نافله") consider(cue, session.mode, now, guess)
         if (tracker.finalSajdaActive) state.value = state.value.copy(expected = "تشهد و سلام")
         notifyStatus()
