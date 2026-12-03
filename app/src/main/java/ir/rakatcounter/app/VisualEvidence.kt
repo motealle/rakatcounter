@@ -29,7 +29,8 @@ internal data class VisualCue(
 }
 
 /** A floor-facing-up view, using a local ceiling level and the shape of the silhouette. */
-internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(emptyList())) {
+internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(emptyList()),
+    private val learned: LearnedFloorModel? = null) {
     private data class Scene(val mean: Float, val ceiling: Int, val shape: FloatArray,
         val height: Float, val upperWidth: Float, val middleWidth: Float, val lowerWidth: Float,
         val shoulders: Float,
@@ -45,7 +46,7 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
     private var coverStarted = -10000L
     private var foregroundAt = -10000L
 
-    fun observe(at: Long, pixels: ByteArray, width: Int, height: Int): VisualCue {
+    fun observe(at: Long, pixels: ByteArray, width: Int, height: Int, nearVoice: Float? = null): VisualCue {
         val scene = describe(pixels, width, height)
         val before = prior?.takeIf { at - lastAt <= 550 }
         prior = scene
@@ -78,12 +79,15 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
 
         val matched = if ((!covered || patterns.calibrated) && motion <= .16f && width == CameraReplay.width &&
             height == CameraReplay.height) patterns.match(pixels) else null
+        val personal = if (motion <= .16f && width == CameraReplay.width && height == CameraReplay.height)
+            learned?.match(pixels, nearVoice, covered) else null
         val pose = when {
             motion > .18f -> null
-            matched != null -> matched
-            patterns.calibrated -> null
             covered -> CameraPose.Sajda
             occluded -> null
+            personal != null -> personal
+            matched != null -> matched
+            patterns.calibrated -> null
             !brightEnough -> null
             scene.height in .05f..0.15f && scene.lowerWidth in .09f..0.29f &&
                 scene.middleWidth < .06f -> CameraPose.Sit
@@ -107,9 +111,10 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
         }
         return VisualCue(at, motion, brightness, pose != null, pose, if (pose == null) 0f else .88f,
             stable, changedAt, pose != null || brightEnough && scene.height > .07f, when {
+                covered && pose != null -> "پوشش قاب پس از حرکت"
+                pose != null && pose == personal -> "الگوی آموخته‌شده"
                 pose != null && pose == matched && patterns.calibrated -> "نمونهٔ راهنما"
                 pose != null && pose == matched -> "تطبیق نمونهٔ تصویری"
-                covered && pose != null -> "پوشش قاب پس از حرکت"
                 pose != null -> "شکل و موقعیت در قاب"
                 else -> "الگوی مشخصی پیدا نشد"
             })

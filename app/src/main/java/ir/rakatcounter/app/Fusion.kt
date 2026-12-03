@@ -21,7 +21,9 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     private val timingProfile: Map<String, Long> = emptyMap(),
     private val first: Map<FirstInterval, Long> = emptyMap(), private val wordsEnabled: Boolean = false,
     private val postureTimes: Map<LearnedPosture, Long> = emptyMap(),
-    paceSetting: PaceSetting = PaceSetting(automatic = false), private val wrist: Boolean = false, val visualPriority: Boolean = false) {
+    paceSetting: PaceSetting = PaceSetting(automatic = false), private val wrist: Boolean = false, val visualPriority: Boolean = false,
+    private val floorLearnedTiming: Map<FirstInterval, Long> = emptyMap(),
+    private val floorLimits: Map<FloorPeriod, FloorLimits> = emptyMap()) {
     private val pace = PrayerPace(paceSetting, visualPriority)
     val speed get() = pace.percent
     val automaticSpeed get() = pace.automatic
@@ -280,10 +282,32 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         ((postureTimes[LearnedPosture.Sajda] ?: baseDuration(FirstInterval.FirstProstration)) -
             baseDuration(FirstInterval.FirstProstration))).coerceAtLeast(500)
     private fun secondSajda() = scaled(baseSecondSajda())
+    private fun sajdaDwell() = floorLearnedTiming[FirstInterval.SecondProstration]?.let {
+        (baseSecondSajda() * .60 + it.coerceIn(baseSecondSajda() / 2, baseSecondSajda() * 2) * .40).toLong()
+    } ?: baseSecondSajda()
     private fun window(): TimingWindow = baseWindow().let {
         TimingWindow(scaled(it.mean), scaled(it.min), scaled(it.max))
     }
+    private fun currentFloorPeriod(): FloorPeriod? = when {
+        finalSajdaActive -> FloorPeriod.SecondSajda
+        opening || thirdStanding || phase == 0 && completed == 2 -> null
+        else -> FloorPeriod.from((phase + 5) % 6)
+    }
+
+    private fun explicitFloorDeadline(): Long? =
+        floorLimits[currentFloorPeriod()]?.let { endedAt + it.max }
+
     private fun baseWindow(): TimingWindow {
+        val window = unboundedWindow()
+        val period = currentFloorPeriod() ?: return window
+        val learned = floorLearnedTiming[period.interval]
+        val adapted = if (learned == null) window
+            else window.adjusted((window.mean * .60 + learned * .40).toLong())
+        val limit = floorLimits[period] ?: return adapted
+        return TimingWindow(adapted.mean.coerceIn(limit.min, limit.max), limit.min, limit.max)
+    }
+
+    private fun unboundedWindow(): TimingWindow {
         if (thirdStanding) return TimingWindow(10_000, 5000, 15_000)
         if (phase == 0 && completed == 2) return TimingWindow(baseSecondSajda() + 14_000, 11_000, baseSecondSajda() + 17_000)
         val prior = PrayerTiming.measured(phase, completed, first)
@@ -337,7 +361,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             past.lastOrNull()?.cueAt != null) (7000L * speed / 100).coerceAtMost(window.mean / 5) else 0L
         val limit = maxOf(endedAt + window.min + scaled(750), normalEnd + scaled(extra) + slowReading) +
             if (future.isEmpty()) 0L else 6500L
-        return maxOf(limit, protectUntil.coerceAtMost(limit + scaled(2600L)))
+        return maxOf(limit, protectUntil.coerceAtMost(limit + scaled(2600L))).coerceAtMost(explicitFloorDeadline() ?: Long.MAX_VALUE)
     }
 
     private fun visualDeadline(at: Long): Long {
@@ -348,7 +372,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         }
         if (thirdStanding) return endedAt + 17_000
         if (phase == 0 && completed == 2 && middleSitAt >= 0) return middleSitAt + 20_000
-        val baseline = if (finalSajdaActive) baseSecondSajda() else baseWindow().mean
+        val baseline = if (finalSajdaActive) sajdaDwell() else baseWindow().mean
         val paced = baseline.atPace(speed.coerceAtMost(115))
         val normal = if (finalSajdaActive) endedAt + paced else
             maxOf(endedAt + paced, readingEnd(window()))
@@ -359,7 +383,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val cap = endedAt + if (phase == 1 && !finalSajdaActive)
             (paced + if (secondStanding) 50_000L else 22_000L) else (paced + 9000L)
         val bonus = if (cameraVeto(at)) 3500L else 0L
-        return maxOf(extended + extra + bonus, protectUntil).coerceAtMost(cap)
+        return maxOf(extended + extra + bonus, protectUntil).coerceAtMost(minOf(cap, explicitFloorDeadline() ?: Long.MAX_VALUE))
     }
 
     private fun transitionStart(window: TimingWindow): Long {
@@ -437,14 +461,18 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     }
 
     private fun finalSajdaClock(): PrayerClock {
-        val normal = secondSajda()
+        val normal = scaled(sajdaDwell())
         val limit = endedAt + normal + scaled((baseSecondSajda() / 2).coerceIn(4200L, 6500L))
         return PrayerClock("سجدهٔ پایانی", endedAt, endedAt + normal,
             maxOf(limit, protectUntil.coerceAtMost(limit + scaled(2600L))), listOf("تشهد و سلام"))
     }
 
     fun endFinalSajda(at: Long, cue: VisualCue? = null): String? {
-        if (!finalSajdaActive) return null
+        if (!finalSajdaActive || at - endedAt < (floorLimits[FloorPeriod.SecondSajda]?.min ?: 0L)) return null
+        if (explicitFloorDeadline()?.let { at >= it } == true) {
+            finalSajdaDone = true
+            return "گذار زمانی"
+        }
         currentVision = cue
         if (visualPriority) {
             val confirmed = (cameraReading(CameraPose.Sit, at) || quickVisual(cue, at)) &&
@@ -521,12 +549,14 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
 
     fun timedFallback(at: Long): Guess? {
         if (finished || at < heldUntil) return null
+        val deadlineReached = explicitFloorDeadline()?.let { at >= it } == true
+        if (at - endedAt < (floorLimits[currentFloorPeriod()]?.min ?: 0L)) return null
         val window = window()
         val dwell = at - endedAt
         if (visualPriority) {
             if (at < visualDeadline(at)) return null
-        } else if (at < fallbackDeadline(window) || cameraVeto(at) || videoHold &&
-            currentVision?.let { at - it.at in 0..550 } == true) return null
+        } else if (!deadlineReached && (at < fallbackDeadline(window) || cameraVeto(at) || videoHold &&
+            currentVision?.let { at - it.at in 0..550 } == true)) return null
         val guess = Guess(at, phase, stages[phase], 0f, 0f, 0f, window.weight(dwell),
             false, false, dwell = dwell, timed = true, pace = speed)
         diagnostic = ""
@@ -547,7 +577,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     }
 
     private fun quickVisual(cue: VisualCue?, at: Long): Boolean =
-        cue != null && cue.model == "نمونهٔ راهنما" && cue.usable && cue.confidence >= .86f &&
+        cue != null && cue.model in setOf("نمونهٔ راهنما", "الگوی آموخته‌شده") && cue.usable && cue.confidence >= .86f &&
             cue.pose in listOf(CameraPose.Sajda, CameraPose.Sit, CameraPose.Stand) &&
             cue.stableFor >= 370 && at - cue.at in 0..500
 
@@ -555,7 +585,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
         val cue = currentVision
         val dwell = now - endedAt
         val impact = peakedAt >= endedAt && now - peakedAt in 0..1100 && peaked >= .64f
-        val guidedImpact = impact && cue?.model == "نمونهٔ راهنما" && cue.usable &&
+        val guidedImpact = impact && cue != null && cue.model in setOf("نمونهٔ راهنما", "الگوی آموخته‌شده") && cue.usable &&
             now - cue.at in 0..550 && cue.stableFor >= 425 && cue.confidence >= .86f &&
             abs(cue.changedAt - peakedAt) <= 1100
         val fast = quickVisual(cue, now) && (phase in 2..5 || phase == 0 && completed > 0)
@@ -695,7 +725,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             quietAt = -1
         } else if (quietAt < 0) quietAt = now
         val stable = quietAt >= 0 && now - quietAt >= (if (wrist) 540 else 430)
-        if (now < heldUntil) return null
+        if (now < heldUntil || now - endedAt < (floorLimits[currentFloorPeriod()]?.min ?: 0L)) return null
         if (visualPriority) return visualTransition(now)
         if (!floor && rebase) {
             if (!stable || vector == null) return null

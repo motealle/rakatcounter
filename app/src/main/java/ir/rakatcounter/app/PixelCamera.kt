@@ -23,7 +23,9 @@ internal class PixelCamera(
     private val preview: Boolean,
     private val isStillFacingUp: () -> Boolean,
     private val onFrame: (VisualCue, Bitmap?, ByteArray) -> Unit,
-    private val onStatus: (String) -> Unit
+    private val onStatus: (String) -> Unit,
+    private val learned: LearnedFloorModel? = null,
+    private val nearVoice: () -> Float? = { null }
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("prayer-pixels").apply { start() }
@@ -40,7 +42,7 @@ internal class PixelCamera(
     private var evidence: VisualEvidence? = null
 
     fun refreshPatterns() {
-        worker.post { if (!closed.get()) evidence = VisualEvidence(PoseSamples(context).matcher()) }
+        worker.post { if (!closed.get()) evidence = VisualEvidence(PoseSamples(context).matcher(), learned) }
     }
     @SuppressLint("MissingPermission")
     fun start() {
@@ -155,8 +157,8 @@ internal class PixelCamera(
                     pixels[y * w + x] = plane.buffer.get(offset + row * plane.rowStride + column * plane.pixelStride)
                 }
                 val bitmap = if (preview) previewFrame(image) else null
-                val detector = evidence ?: VisualEvidence(PoseSamples(context).matcher()).also { evidence = it }
-                onFrame(detector.observe(now, pixels, w, h), bitmap, pixels)
+                val detector = evidence ?: VisualEvidence(PoseSamples(context).matcher(), learned).also { evidence = it }
+                onFrame(detector.observe(now, pixels, w, h, nearVoice()), bitmap, pixels)
             }
         } catch (error: Exception) { fail("Camera operation failed", error) }
     }

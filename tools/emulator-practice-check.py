@@ -115,9 +115,9 @@ if version >= 5:
     app = "ir.rakatcounter.app"
     adb("shell", "pm", "grant", app, "android.permission.RECORD_AUDIO")
     adb("shell", "pm", "grant", app, "android.permission.POST_NOTIFICATIONS")
-    if lookup("شروع شمارش با حسگر") is None:
+    if lookup("شروع نماز واقعی") is None:
         adb("shell", "input", "swipe", "540", "1530", "540", "760", "350")
-    press("شروع شمارش با حسگر")
+    press("شروع نماز واقعی")
     press("جلو")
     press("عقب")
     press("انجام دوباره")
@@ -186,7 +186,7 @@ if version >= 5:
             before = adb("shell", "settings", "get", "global", "zen_mode").strip()
             press("سکوت تماس")
             press("شمارش")
-            press("شروع شمارش با حسگر")
+            press("شروع نماز واقعی")
             if lookup("زنگ و لرزش تماس بی‌صداست") is None:
                 raise RuntimeError("The temporary call rule was not applied")
             during = adb("shell", "settings", "get", "global", "zen_mode").strip()

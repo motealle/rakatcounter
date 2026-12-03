@@ -453,7 +453,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    private var reviewOpen by mutableStateOf(false)
+
     private fun startSession(practice: Boolean) {
+        if (!practice && LearningReview.pending(this)) {
+            reviewOpen = true
+            return
+        }
         if (active || PrayerSession.pending != null || recording != null || recordingWord != null || voiceRecording != null) return
         if (practice) {
             demo = true
@@ -763,7 +769,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     TextButton(onClick = {
                         changePace(if (paceSetting.automatic) PaceSetting(200, false) else PaceSetting(100, true))
                     }) { Label(if (paceSetting.automatic) "سرعت خودکار" else "سرعت ۲×", Gold, 13) }
-                    Primary("شروع نماز") { startSession(false) }
+                    Primary("شروع نماز واقعی") { startSession(false) }
                     if (liveLines.isNotEmpty() || preferences.contains("last-session-log")) {
                         TextButton(onClick = ::clearPrayerLog) { Label("پاک‌کردن لاگ", Gold, 13) }
                     }
@@ -835,6 +841,19 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun Screen() {
+        var review by remember { mutableStateOf<LearningReview?>(null) }
+        LaunchedEffect(active, reviewOpen) {
+            if (!active && !wearable && (reviewOpen || LearningReview.pending(this@MainActivity))) {
+                review = withContext(Dispatchers.IO) { LearningReview.read(this@MainActivity) }
+            }
+        }
+        review?.let { pending ->
+            PrayerReviewDialog(pending, onClose = { review = null; reviewOpen = false }) { discarded ->
+                review = null
+                reviewOpen = false
+                notice = if (discarded) "ضبط پاک شد." else "الگوهای تأییدشده ذخیره و ضبط پاک شد."
+            }
+        }
         if (wearable) { WearScreen(); return }
         if (compactMode) { CompactScreen(); return }
         if (showAudioSamples) AudioSampleDialog()
@@ -863,7 +882,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 flash.animateTo(0f, tween(610))
             }
         }
-        sessionRatingId?.let { id ->
+        sessionRatingId?.takeUnless { LearningReview.pending(this) || review != null }?.let { id ->
             SessionSatisfaction { score, note ->
                 if (score != null && !runCatching { FeedbackOutbox.manual(this@MainActivity, score, note, "session") }.isSuccess)
                     false
@@ -1100,7 +1119,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 Primary("پایان نماز", action = ::finishSession)
             } else {
                 PanelCard { PrayerPicker() }
-                Primary("شروع نماز") { startSession(false) }
+                if (cameraEnabled) Label("روی زمین · ثبت موقت صدا و تصویر", Muted, 12)
+                Primary("شروع نماز واقعی") { startSession(false) }
                 if (position != "آماده") Label(position, Muted, 14)
             }
         }
@@ -1219,7 +1239,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         }, label = { Label(title, Cream, 12) })
                 }
             }
-            Primary("شروع شمارش با حسگر") { startSession(false) }
+            Primary("شروع نماز واقعی") { startSession(false) }
+            if (cameraEnabled) Label("روی زمین · ثبت موقت صدا و تصویر برای بازبینی بعد از نماز", Muted, 12)
             if (hasPrayerCamera()) TextButton(onClick = { tab = 2; startCameraTest() }) {
                 Label("آزمون تشخیص پیش از نماز", Gold, 14)
             }
@@ -1672,6 +1693,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun Setup() {
         PanelCard { CompactSwitch() }
         FirstRakatSettings()
+        FloorLimitsSettings()
         PanelCard {
             Label("تکبیر و تماس", Cream, 18, true)
             val take = remember(clipCount, sampleRevision, recordingWord) {
@@ -1985,6 +2007,51 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }) { Label("ذخیره", Ink, 14, true) }
                 }
                 if (saved) Label("برای جلسهٔ بعد ذخیره شد.", Mint, 13)
+            }
+        }
+    }
+
+    @Composable
+    private fun FloorLimitsSettings() {
+        var expanded by remember { mutableStateOf(false) }
+        val fields = remember { mutableStateMapOf<String, String>().apply {
+            for (period in FloorPeriod.entries) for (key in listOf(period.minKey, period.maxKey)) {
+                val value = preferences.getLong(key, 0)
+                put(key, if (value > 0) (value / 1000.0).toString() else "")
+            }
+        } }
+        PanelCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Label("حدود مکث روی زمین", Cream, 17, true)
+                TextButton(onClick = { expanded = !expanded }) { Label(if (expanded) "بستن" else "ویرایش", Gold, 14) }
+            }
+            if (expanded) {
+                Label("هر دو کادر خالی باشند، اپ بر اساس شواهد و زمان آموخته‌شده عمل می‌کند.", Muted, 12)
+                for (period in FloorPeriod.entries) {
+                    val minText = fields.getValue(period.minKey)
+                    val maxText = fields.getValue(period.maxKey)
+                    val low = parseTiming(minText)
+                    val high = parseTiming(maxText)
+                    val clear = minText.isBlank() && maxText.isBlank()
+                    val valid = low != null && high != null && low <= 60000 && high in (low + 500)..120000
+                    Label(period.interval.title, Cream, 14)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((key, title) in listOf(period.minKey to "حداقل ثانیه", period.maxKey to "حداکثر ثانیه")) {
+                            OutlinedTextField(fields.getValue(key), { if (it.length <= 8) fields[key] = it },
+                                Modifier.weight(1f), singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                label = { Label(title, Muted, 11) }, isError = !clear && !valid)
+                        }
+                    }
+                    TextButton(enabled = clear || valid, onClick = {
+                        val edit = preferences.edit()
+                        if (clear) edit.remove(period.minKey).remove(period.maxKey)
+                        else edit.putLong(period.minKey, requireNotNull(low)).putLong(period.maxKey, requireNotNull(high))
+                        edit.apply()
+                        notice = "حدود مکث برای نماز بعد ذخیره شد."
+                    }) { Label("ذخیرهٔ حدود", Gold, 13) }
+                }
             }
         }
     }

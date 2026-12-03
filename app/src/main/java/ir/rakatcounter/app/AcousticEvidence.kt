@@ -15,6 +15,7 @@ internal data class Acoustic(val level: Float, val noise: Float, val voice: Floa
 internal class AcousticEvidence(
     private val segment: ((Utterance) -> Unit)? = null,
     private val captureAllowed: (Long) -> Boolean = { true },
+    private val record: ((ShortArray, Long) -> Unit)? = null,
     private val update: (Acoustic) -> Unit
 ) {
     @Volatile private var active = true
@@ -55,6 +56,7 @@ internal class AcousticEvidence(
             while (active && input.read(frame, 0, frame.size, AudioRecord.READ_BLOCKING) == frame.size) {
                 index++
                 val frameEnd = SystemClock.elapsedRealtime()
+                record?.invoke(frame, frameEnd - 40)
                 if (!captureAllowed(frameEnd - 40)) {
                     speech?.reset()
                     preroll.clear()

@@ -152,6 +152,13 @@ class PrayerSession : Service(), SensorEventListener {
     private var haptic = false
     private var traceId = ""
     private var replay: CameraReplay? = null
+    private var learningRecording: PrayerRecording? = null
+    @Volatile private var closeVoice: Pair<Long, Float>? = null
+    private val cameraMoments = mutableListOf<LearningMoment>()
+
+    private fun freshCloseVoice(): Float? = closeVoice?.takeIf {
+        SystemClock.elapsedRealtime() - it.first in 0..350
+    }?.second
     private val frames = mutableListOf<Evidence>()
     private val guesses = mutableListOf<Guess>()
     private var lastPoseCue: VisualCue? = null
@@ -333,7 +340,10 @@ class PrayerSession : Service(), SensorEventListener {
         }
         startedAt = SystemClock.elapsedRealtime()
         traceId = System.currentTimeMillis().toString()
-        replay = CameraReplay(cacheDir, traceId)
+        val collect = canUseCamera && !session.wrist && session.mode != SessionMode.Shadow &&
+            !LearningReview.pending(this)
+        if (collect) learningRecording = PrayerRecording(this, traceId)
+        else replay = CameraReplay(cacheDir, traceId)
         recentWords.clear()
         lastPulse = null
         qunutActive = false
@@ -426,11 +436,14 @@ class PrayerSession : Service(), SensorEventListener {
                     Unit
                 }
             }
-            if (useMic) microphone = AcousticEvidence(segment, captureAllowed = { it >= mutedUntil }) { acoustic ->
+            val recording = learningRecording
+            if (useMic) microphone = AcousticEvidence(segment, captureAllowed = { it >= mutedUntil },
+                record = recording?.let { { pcm, at -> it.sound(pcm, at - startedAt) } }) { acoustic ->
                 handler.post {
                     if (request !== session) return@post
                     a = acoustic
                     val now = SystemClock.elapsedRealtime()
+                    closeVoice = FloorImage.nearVoice(acoustic)?.let { now to it }
                     acousticAt = now
                     if (acoustic.peak > 0f && now >= mutedUntil) {
                         voiceHits++
@@ -501,10 +514,19 @@ class PrayerSession : Service(), SensorEventListener {
         val store = LabTrace(this)
         val (movement, voice) = store.weights(floor)
         val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
+        val recordedTiming = if (floor) runCatching { PrayerLearning(this).use { it.timing() } }
+            .getOrDefault(emptyMap()) else emptyMap()
         val timings = FirstInterval.entries.associateWith { it.load(prefs) }
         val postureTimes = store.postureProfile(floor, timings)
         val tracker = Fusion(floor, session.target, movement, voice, store.profile(floor), timings,
-            wordsEnabled, postureTimes, paceSetting, wrist = session.wrist, visualPriority = canUseCamera && floor)
+            wordsEnabled, postureTimes, paceSetting, wrist = session.wrist, visualPriority = canUseCamera && floor,
+            floorLearnedTiming = recordedTiming.filterKeys { !prefs.contains(it.key) },
+            floorLimits = if (floor) FloorPeriod.entries.mapNotNull { period ->
+                val minimum = prefs.getLong(period.minKey, 0)
+                val maximum = prefs.getLong(period.maxKey, 0)
+                if (minimum in 500..60000 && maximum in (minimum + 500)..120000)
+                    period to FloorLimits(minimum, maximum) else null
+            }.toMap() else emptyMap())
         state.value = state.value.copy(visualPriority = tracker.visualPriority)
         postureTimes.forEach { (posture, ms) ->
             log("زمان‌بندی آموخته‌شده · ${posture.title} · ${ms / 1000.0} ثانیه", "phase")
@@ -520,6 +542,10 @@ class PrayerSession : Service(), SensorEventListener {
         }, "start")
         guidedCamera = canUseCamera && floor && PoseSamples(this).guided
         if (canUseCamera && floor) startCamera(session)
+        if (!floor) {
+            learningRecording?.abandon()
+            learningRecording = null
+        }
         else if (canUseCamera) state.value = state.value.copy(cameraHint = "قرینهٔ تصویر فقط روی سطح ثابت فعال می‌شود.")
         if (floor && !state.value.microphone) log("روی سطح ثابت · برای ترکیب تصویر و گفتار، میکروفن را مجاز کنید.")
         if (session.wrist && !hasMotionSensor) log("حسگر مچ در دسترس نیست؛ قرینهٔ صوتی و زمان‌بندی فعال می‌ماند.")
@@ -527,12 +553,29 @@ class PrayerSession : Service(), SensorEventListener {
 
     private fun startCamera(session: SessionRequest) {
         if (cameraProbe != null) return
+        val learned = runCatching { PrayerLearning(this).use { it.model() } }.getOrNull()
+        if (learned?.ready == true) {
+            guidedCamera = true
+            log("الگوهای آموخته‌شده از نمازهای تأییدشده فعال‌اند", "visual")
+        }
         cameraProbe = PixelCamera(this, session.preview, {
             cameraStill && cameraZ > (if (guidedCamera) 3.7f else 6.3f)
         }, { cue, bitmap, luma ->
             handler.post {
                 if (request !== session) return@post
                 val cueElapsed = cue.copy(at = cue.at - startedAt, changedAt = cue.changedAt - startedAt)
+                learningRecording?.let { recording ->
+                    val pose = cueElapsed.pose
+                    val observedAt = cueElapsed.changedAt
+                    val last = cameraMoments.lastOrNull()
+                    val newPose = pose != null && cueElapsed.sees(pose) && observedAt >= 0 &&
+                        (last == null || last.pose != pose && observedAt - last.at >= 440)
+                    if (newPose && cameraMoments.size < 96) {
+                        cameraMoments.add(LearningMoment(observedAt, requireNotNull(pose), estimated = true))
+                    }
+                    if (cueElapsed.at >= 0)
+                        recording.image(cueElapsed.at, luma, freshCloseVoice(), cue.motion, newPose)
+                }
                 replay?.frame(cueElapsed.at, luma)
                 engine?.let { replay?.reviewFrame(cueElapsed, it.reviewClock(cueElapsed.at), luma) }
                 vision = cueElapsed
@@ -553,7 +596,7 @@ class PrayerSession : Service(), SensorEventListener {
                     state.value = state.value.copy(cameraHint = label, cameraPreview = null)
                 }
             }
-        }).also { it.start() }
+        }, learned, ::freshCloseVoice).also { it.start() }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -848,6 +891,19 @@ class PrayerSession : Service(), SensorEventListener {
             logVisualDwell(null, SystemClock.elapsedRealtime() - startedAt)
             log(message, "start")
             val result = trace(floor, false)
+            learningRecording?.let { recording ->
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                val moments = result.guesses.filter { it.stage in 0..8 && it.elapsed in 0..elapsed }.map {
+                    LearningMoment(it.elapsed, if (it.stage == 8) CameraPose.Sit else CameraPose.fromStage(it.stage),
+                        it.timed || it.words.contains("زمان شروع") || it.visualAt == null && !it.manual, phase = it.stage)
+                }
+                val missing = cameraMoments.filter { visual ->
+                    visual.at in 0..elapsed &&
+                        moments.none { kotlin.math.abs(it.at - visual.at) < if (it.pose == visual.pose) 1500 else 700 }
+                }
+                recording.finish(elapsed, moments + missing)
+                learningRecording = null
+            }
             runCatching { LabTrace(this).save(result) }
             state.value = state.value.copy(trace = result)
             val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
@@ -888,6 +944,8 @@ class PrayerSession : Service(), SensorEventListener {
         sensors.unregisterListener(this)
         replay?.flush(SystemClock.elapsedRealtime() - startedAt, finished = true)
         replay = null
+        learningRecording?.abandon()
+        learningRecording = null
         cameraProbe?.stop()
         cameraProbe = null
         vision = null
