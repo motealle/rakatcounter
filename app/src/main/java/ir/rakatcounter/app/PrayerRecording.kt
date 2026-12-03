@@ -171,7 +171,9 @@ private class NarrowbandAudio(file: File) {
                 limited = true
                 return
             }
-            val input = checkNotNull(codec.getInputBuffer(slot)).clear().order(ByteOrder.nativeOrder())
+            val input = checkNotNull(codec.getInputBuffer(slot))
+            input.clear()
+            input.order(ByteOrder.nativeOrder())
             for (index in start until start + 320 step 2) {
                 input.putShort(((pcm[index].toInt() + pcm[index + 1].toInt()) / 2).toShort())
             }
