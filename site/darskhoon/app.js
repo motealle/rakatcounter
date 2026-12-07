@@ -1,5 +1,6 @@
 'use strict';
-const bank = window.DARSKHOON;
+const slug = document.body.dataset.paper;
+const bank = slug ? window.DARSKHOON_PAPERS[slug] : window.DARSKHOON;
 const $ = (id) => document.getElementById(id);
 const fa = new Intl.NumberFormat('fa-IR',{maximumFractionDigits:2});
 const num = (x) => fa.format(x);
@@ -7,6 +8,12 @@ const key = `darskhoon:${bank.id}`;
 const miniIds = [1,5,7,15,20];
 const labels = ['الف','ب','پ','ت','ث','ج'];
 const figures = {
+  pores: () => {
+    const large=Array.from({length:12},(_,i)=>[17+(i%4)*22,39+Math.floor(i/4)*22]);
+    const small=Array.from({length:6},(_,i)=>[28+(i%3)*22,50+Math.floor(i/3)*22]);
+    const grains=(coords,css)=>coords.map(([x,y])=>`<i class="${css}" style="--x:${x}%;--y:${y}%"></i>`).join('');
+    return `<figure class="figure"><div class="pore-compare" role="img" aria-label="دو نمونهٔ خاک. در نمونهٔ ب ذرات ریز بین دانه‌های درشت قرار دارند."><div class="pore-box">الف${grains(large,'')}</div><div class="pore-box">ب${grains(large,'')}${grains(small,'small')}</div></div><figcaption>بازطراحی سادهٔ الگوی دانه‌ها و فضاهای خالی</figcaption></figure>`;
+  },
   ruler: () => `<figure class="figure"><div class="ruler" dir="ltr" role="img" aria-label="خط‌کش از صفر تا دوازده سانتی‌متر. انتهای قطعه روی سومین درجه فرعی بعد از ده است."><div class="ruler-object"></div><div class="tick-row">${Array.from({length:121},(_,i)=>`<i class="${i%10===0?'major':''}">${i%10===0?`<b>${num(i/10)}</b>`:''}</i>`).join('')}</div></div><figcaption>درجه‌های خط‌کش بر حسب سانتی‌مترند.</figcaption></figure>`,
   coast: () => '<figure class="figure"><div class="coast-image" role="img" aria-label="تصویرسازی از کنارهٔ کم‌شیب شنی و ساحل پرتگاهی سنگی"></div><figcaption>دو شکل متفاوت ساحل در یک تصویرسازی.</figcaption></figure>',
   particles: () => {
@@ -70,7 +77,7 @@ function scrollTitle(id){
   window.scrollTo({top:0,behavior:'instant'});
 }
 function modeLabel(mode){
-  return mode==='mini'?'آزمونک علوم هفتم':'آزمون نوبت اول علوم هفتم';
+  return bank.label || (mode==='mini'?'آزمونک علوم هفتم':'آزمون نوبت اول علوم هفتم');
 }
 function ask(title,message, actionLabel, callback){
   const dialog=$('confirm-dialog');
@@ -106,8 +113,8 @@ function go(route) {
 }
 function renderHome(){
   const taking=attempt?.status==='taking';
-  $('start-full').innerHTML=`${taking&&attempt.mode==='full'?'ادامهٔ آزمون':'شروع آزمون'} <span aria-hidden="true">←</span>`;
-  $('start-mini').textContent=taking&&attempt.mode==='mini'?'ادامهٔ آزمونک':'آزمونک ۵ سؤالی';
+  $('start-full').innerHTML=`${taking&&attempt.mode==='full'?'ادامهٔ آزمون':slug?'شروع آزمون':'آزمون خراسان رضوی'} <span aria-hidden="true">←</span>`;
+  if($('start-mini'))$('start-mini').textContent=taking&&attempt.mode==='mini'?'ادامهٔ آزمونک':'آزمونک ۵ سؤالی';
 }
 function render() {
   let route=identifyRoute();
@@ -116,7 +123,13 @@ function render() {
   for(const [id,isCurrent] of [['home-link',route!=='result'],['report-link',route==='result']]){
     if(isCurrent)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current');
   }
-  if(route==='home'){renderHome();scrollTitle('home-title');}
+  if(route==='home'){
+    renderHome();
+    if(location.hash==='#samples'&&$('samples')){
+      $('samples-title').focus({preventScroll:true});
+      $('samples').scrollIntoView();
+    }else if(location.hash!=='#main')scrollTitle('home-title');
+  }
   else if(route==='exam'){renderExam();scrollTitle('question-title');}
   else{renderResults();scrollTitle('result-title');}
 }
@@ -194,7 +207,7 @@ function resultStats(){
         if(!answered(value))continue;
         const checked=attempt.review?.[rubricKey(q,i)];
         if(!checked)remaining++;
-        else written+=checked.filter(Boolean).length;
+        else written+=checked.filter(Boolean).length*p.points/p.rubric.length;
       }else{
         available+=p.points;
         if(correct(p,value))objective+=p.points;
@@ -242,7 +255,7 @@ function renderResults(){
   <div>${list.map(reviewRow).join('')}</div></article>
   <aside class="result-side"><h2>برای دور بعد</h2><p>${weak.length?'این مباحث در پاسخ‌های تستی یا عددی جای تمرین دارند.':'پاسخ‌های خودکار این تلاش کامل و درست‌اند.'}</p>${weak.length?`<ul>${weak.map(t=>`<li>${escape(t)}</li>`).join('')}</ul>`:''}<button type="button" class="ghost" id="return-home">آزمون‌ها ←</button></aside></div>`;
   updateScore();
-  $('return-home').onclick=()=>go('home');
+  $('return-home').onclick=()=>{if(slug)location.href='./#samples';else go('home');};
   $('result').querySelectorAll('[data-save-review]').forEach(b=>b.onclick=()=>{
     const id=b.dataset.saveReview;
     const checks=b.closest('fieldset').querySelectorAll('input');
@@ -254,7 +267,11 @@ function renderResults(){
 }
 $('source-link').href=bank.source.url;
 $('start-full').onclick=()=>begin('full');
-$('start-mini').onclick=()=>begin('mini');
+if($('start-mini'))$('start-mini').onclick=()=>begin('mini');
+if(bank.source.note&&$('source-note')){
+  $('source-note').textContent=bank.source.note;
+  $('source-note').hidden=false;
+}
 window.addEventListener('hashchange',render);
 window.addEventListener('popstate',render);
 render();

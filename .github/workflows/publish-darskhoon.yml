@@ -34,7 +34,7 @@ jobs:
           from urllib.request import urlopen
 
           root = Path("site/darskhoon")
-          names = ("pd/index.html", "assets.css", "exam-data.js", "app.css", "app.js", "index.html")
+          names = ("pd/index.html", "assets.css", "exam-data.js", "paper-bank.js", "app.css", "app.js", "izadi.html", "moein.html", "zeynabiye.html", "index.html")
           files = {name: (root / name).read_bytes() for name in names if (root / name).is_file()}
           server = os.environ["FTP_SERVER"].strip()
           address = urlsplit(server if "://" in server else "//" + server)
