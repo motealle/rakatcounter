@@ -1,0 +1,82 @@
+name: Publish Darskhoon pitch deck
+on:
+  push:
+    branches: [main]
+    paths: ['site/darskhoon/index.html', '.github/workflows/publish-darskhoon.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publish-darskhoon
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish only the Darskhoon subdirectory and verify HTTPS
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+        run: |
+          python3 - <<'PY'
+          import ftplib
+          import io
+          import os
+          import ssl
+          import time
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+
+          data = Path("site/darskhoon/index.html").read_bytes()
+          server = os.environ["FTP_SERVER"].strip()
+          address = urlsplit(server if "://" in server else "//" + server)
+          if not address.hostname or address.scheme not in {"", "ftp", "ftps"}:
+              raise SystemExit("Existing FTPS endpoint is unavailable or invalid")
+
+          stage = "FTPS connection"
+          try:
+              with ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=30) as ftp:
+                  ftp.connect(address.hostname, address.port or 21)
+                  ftp.login(os.environ["FTP_USER"], os.environ["FTP_PASS"])
+                  ftp.prot_p()
+                  if address.path:
+                      ftp.cwd(address.path)
+
+                  stage = "Darskhoon directory"
+                  try:
+                      ftp.cwd("darskhoon")
+                  except ftplib.error_perm as error:
+                      if not str(error).startswith("550"):
+                          raise
+                      ftp.mkd("darskhoon")
+                      ftp.cwd("darskhoon")
+
+                  stage = "Darskhoon upload"
+                  temporary = "index.html.pending-" + os.environ["GITHUB_RUN_ID"]
+                  ftp.storbinary("STOR " + temporary, io.BytesIO(data))
+                  readback = io.BytesIO()
+                  ftp.retrbinary("RETR " + temporary, readback.write)
+                  if readback.getvalue() != data:
+                      raise RuntimeError("Uploaded bytes differ")
+                  ftp.rename(temporary, "index.html")
+          except (OSError, EOFError, ftplib.error_reply, ftplib.error_temp, ftplib.error_perm, ftplib.error_proto, RuntimeError) as error:
+              raise SystemExit(f"{stage} failed ({type(error).__name__})") from None
+
+          live = "https://rc.motealle.ir/darskhoon/?rev=" + os.environ["GITHUB_SHA"][:12]
+          for _ in range(10):
+              try:
+                  with urlopen(live, timeout=15) as result:
+                      if result.read() == data:
+                          print("Verified byte-for-byte over HTTPS")
+                          break
+              except OSError:
+                  pass
+              time.sleep(4)
+          else:
+              raise SystemExit("The published HTTPS response did not match the deck")
+          PY
