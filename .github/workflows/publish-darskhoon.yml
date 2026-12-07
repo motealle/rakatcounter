@@ -27,6 +27,7 @@ jobs:
           import io
           import os
           import ssl
+          import socket
           import time
           from pathlib import Path
           from urllib.parse import urlsplit
@@ -38,10 +39,31 @@ jobs:
           if not address.hostname or address.scheme not in {"", "ftp", "ftps"}:
               raise SystemExit("Existing FTPS endpoint is unavailable or invalid")
 
+          def resolve(host, port):
+              return {item[4][0] for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+
+          def connect_verified():
+              port = address.port or 21
+              configured_ips = resolve(address.hostname, port)
+              last_error = None
+              for name in dict.fromkeys((address.hostname, "ftp.motealle.ir", "rc.motealle.ir", "motealle.ir")):
+                  connection = ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=20)
+                  try:
+                      if not resolve(name, port).issubset(configured_ips):
+                          continue
+                      connection.connect(name, port)
+                      connection.auth()
+                      return connection
+                  except (OSError, EOFError, ftplib.error_reply, ftplib.error_temp, ftplib.error_perm, ftplib.error_proto) as error:
+                      last_error = error
+                      if isinstance(error, ssl.SSLCertVerificationError):
+                          print(f"Verified identity unavailable for FTPS candidate (reason {error.verify_code})")
+                      connection.close()
+              raise last_error or ConnectionError("No matching verified FTPS endpoint")
+
           stage = "FTPS connection"
           try:
-              with ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=30) as ftp:
-                  ftp.connect(address.hostname, address.port or 21)
+              with connect_verified() as ftp:
                   ftp.login(os.environ["FTP_USER"], os.environ["FTP_PASS"])
                   ftp.prot_p()
                   if address.path:
