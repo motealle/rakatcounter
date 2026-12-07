@@ -1,8 +1,8 @@
-name: Publish Darskhoon pitch deck
+name: Publish Darskhoon
 on:
   push:
     branches: [main]
-    paths: ['site/darskhoon/index.html', '.github/workflows/publish-darskhoon.yml']
+    paths: ['site/darskhoon/**', '.github/workflows/publish-darskhoon.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,7 +33,9 @@ jobs:
           from urllib.parse import urlsplit
           from urllib.request import urlopen
 
-          data = Path("site/darskhoon/index.html").read_bytes()
+          root = Path("site/darskhoon")
+          names = ("pd/index.html", "assets.css", "exam-data.js", "app.css", "app.js", "index.html")
+          files = {name: (root / name).read_bytes() for name in names if (root / name).is_file()}
           server = os.environ["FTP_SERVER"].strip()
           address = urlsplit(server if "://" in server else "//" + server)
           if not address.hostname or address.scheme not in {"", "ftp", "ftps"}:
@@ -89,27 +91,42 @@ jobs:
                       ftp.mkd("darskhoon")
                       ftp.cwd("darskhoon")
 
-                  stage = "Darskhoon upload"
-                  temporary = "index.html.pending-" + os.environ["GITHUB_RUN_ID"]
-                  ftp.storbinary("STOR " + temporary, io.BytesIO(data))
-                  readback = io.BytesIO()
-                  ftp.retrbinary("RETR " + temporary, readback.write)
-                  if readback.getvalue() != data:
-                      raise RuntimeError("Uploaded bytes differ")
-                  ftp.rename(temporary, "index.html")
+                  stage = "pitch deck directory"
+                  if "pd/index.html" in files:
+                      try:
+                          ftp.cwd("pd")
+                      except ftplib.error_perm as error:
+                          if not str(error).startswith("550"):
+                              raise
+                          ftp.mkd("pd")
+                      else:
+                          ftp.cwd("..")
+
+                  for name, data in files.items():
+                      stage = "Darskhoon upload: " + name
+                      temporary = name + ".pending-" + os.environ["GITHUB_RUN_ID"]
+                      ftp.storbinary("STOR " + temporary, io.BytesIO(data))
+                      readback = io.BytesIO()
+                      ftp.retrbinary("RETR " + temporary, readback.write)
+                      if readback.getvalue() != data:
+                          raise RuntimeError("Uploaded bytes differ")
+                      ftp.rename(temporary, name)
           except (OSError, EOFError, ftplib.error_reply, ftplib.error_temp, ftplib.error_perm, ftplib.error_proto, RuntimeError) as error:
               raise SystemExit(f"{stage} failed ({type(error).__name__})") from None
 
-          live = "https://rc.motealle.ir/darskhoon/?rev=" + os.environ["GITHUB_SHA"][:12]
-          for _ in range(10):
-              try:
-                  with urlopen(live, timeout=15) as result:
-                      if result.read() == data:
-                          print("Verified byte-for-byte over HTTPS")
-                          break
-              except OSError:
-                  pass
-              time.sleep(4)
-          else:
-              raise SystemExit("The published HTTPS response did not match the deck")
+          public_paths = {"index.html": "", "pd/index.html": "pd/"}
+          revision = os.environ["GITHUB_SHA"][:12]
+          for name, data in files.items():
+              live = "https://rc.motealle.ir/darskhoon/" + public_paths.get(name, name)
+              for _ in range(10):
+                  try:
+                      with urlopen(live + "?rev=" + revision, timeout=15) as result:
+                          if result.read() == data:
+                              print("Verified over HTTPS: " + name)
+                              break
+                  except OSError:
+                      pass
+                  time.sleep(4)
+              else:
+                  raise SystemExit("Published HTTPS response did not match: " + name)
           PY
