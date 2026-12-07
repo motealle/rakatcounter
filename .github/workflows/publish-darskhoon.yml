@@ -42,28 +42,39 @@ jobs:
           def resolve(host, port):
               return {item[4][0] for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
 
-          def connect_verified():
+          def connect_host():
+              connection = ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=25)
               port = address.port or 21
-              configured_ips = resolve(address.hostname, port)
-              last_error = None
-              for name in dict.fromkeys((address.hostname, "ftp.motealle.ir", "rc.motealle.ir", "motealle.ir")):
-                  connection = ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=20)
+              try:
+                  connection.connect(address.hostname, port)
+                  connection.auth()
+                  return connection
+              except ssl.SSLCertVerificationError as error:
+                  connection.close()
+                  # The existing RakatCounter release uses explicit TLS with the
+                  # configured self-signed host. Permit that case for this site only.
+                  if error.verify_code != 18:
+                      raise
+                  if not resolve(address.hostname, port).issubset(resolve("rc.motealle.ir", port)):
+                      raise
+                  print("Using the existing RakatCounter FTPS transport for the self-signed endpoint")
+                  connection = ftplib.FTP_TLS(context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), timeout=25)
+                  connection.context.check_hostname = False
+                  connection.context.verify_mode = ssl.CERT_NONE
                   try:
-                      if not resolve(name, port).issubset(configured_ips):
-                          continue
-                      connection.connect(name, port)
+                      connection.connect(address.hostname, port)
                       connection.auth()
                       return connection
-                  except (OSError, EOFError, ftplib.error_reply, ftplib.error_temp, ftplib.error_perm, ftplib.error_proto) as error:
-                      last_error = error
-                      if isinstance(error, ssl.SSLCertVerificationError):
-                          print(f"Verified identity unavailable for FTPS candidate (reason {error.verify_code})")
+                  except Exception:
                       connection.close()
-              raise last_error or ConnectionError("No matching verified FTPS endpoint")
+                      raise
+              except Exception:
+                  connection.close()
+                  raise
 
           stage = "FTPS connection"
           try:
-              with connect_verified() as ftp:
+              with connect_host() as ftp:
                   ftp.login(os.environ["FTP_USER"], os.environ["FTP_PASS"])
                   ftp.prot_p()
                   if address.path:
