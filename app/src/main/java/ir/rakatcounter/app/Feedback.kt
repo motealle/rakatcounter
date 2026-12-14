@@ -46,8 +46,7 @@ internal object FeedbackOutbox {
             val folder = directory(context)
             val queue = folder.listFiles().orEmpty().filter { it.extension == "json" }.sortedBy { it.lastModified() }
             if (queue.size >= 100) {
-                val disposable = queue.firstOrNull { it.name.startsWith("diagnostic-") }
-                    ?: error("Feedback queue is full")
+                val disposable = queue.firstOrNull { it.name.startsWith("diagnostic-") } ?: queue.first()
                 check(disposable.delete())
             }
             val path = "${event.getString("kind")}-${event.getString("id")}"
@@ -102,6 +101,11 @@ internal object FeedbackOutbox {
                 connection.setFixedLengthStreamingMode(body.size)
                 connection.outputStream.use { it.write(body) }
                 val response = connection.responseCode
+                if (response in 400..499 && response != 408 && response != 429) {
+                    // رد دائمی سرور نباید صف را برای همیشه مسدود کند.
+                    file.delete()
+                    continue
+                }
                 if (response != 200 && response != 201) return false
                 val acknowledgement = connection.inputStream.bufferedReader().use { it.readText() }
                 val id = JSONObject(body.toString(Charsets.UTF_8)).getString("id")

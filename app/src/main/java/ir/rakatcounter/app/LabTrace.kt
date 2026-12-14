@@ -24,7 +24,9 @@ internal class LabTrace(private val context: Context) {
                         it.optJSONArray(8)?.let { camera ->
                             VisualCue(it.getLong(0), camera.getDouble(0).toFloat(), camera.getDouble(1).toFloat(),
                                 camera.getBoolean(2), CameraPose.entries.find { it.name == camera.optString(3) },
-                                camera.getDouble(4).toFloat(), framing = camera.optBoolean(5))
+                                camera.getDouble(4).toFloat(), stableFor = camera.optLong(6, 0L),
+                                changedAt = camera.optLong(7, 0L), framing = camera.optBoolean(5),
+                                model = camera.optString(8))
                         }) },
                     rows("guesses").map { Guess(it.getLong(0), it.getInt(1), it.getString(2),
                         it.getDouble(3).toFloat(), it.getDouble(4).toFloat(), it.getDouble(5).toFloat(),
@@ -44,7 +46,8 @@ internal class LabTrace(private val context: Context) {
                 it.tilt.number(), it.sound.number(), it.voice.number(), it.noise.number(), it.near.flag(), it.dark.flag())).apply {
                     it.visual?.let { camera ->
                         put(JSONArray(listOf(camera.motion.number(), camera.lightChange.number(), camera.usable,
-                            camera.pose?.name.orEmpty(), camera.confidence.number(), camera.framing)))
+                            camera.pose?.name.orEmpty(), camera.confidence.number(), camera.framing,
+                            camera.stableFor, camera.changedAt, camera.model)))
                     }
                 } }))
             .put("guesses", JSONArray(run.guesses.map { JSONArray(listOf(it.elapsed, it.stage, it.name, it.score.number(),

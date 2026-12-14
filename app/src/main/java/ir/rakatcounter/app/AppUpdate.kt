@@ -11,6 +11,8 @@ import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
+internal class UpdateException(val reason: String) : Exception(reason)
+
 internal data class AvailableUpdate(val snapshot: String, val name: String, val code: Int, val sha256: String)
 
 internal class AppUpdate(private val context: Context) {
@@ -26,14 +28,15 @@ internal class AppUpdate(private val context: Context) {
             if (count < 0) break
             used += count
         }
-        check(used < bytes.size)
+        if (used >= bytes.size) throw UpdateException("پاسخ سرور بزرگ‌تر از حد انتظار است.")
         val data = JSONObject(String(bytes, 0, used, Charsets.UTF_8))
         val snapshot = data.getString("snapshot")
         val version = data.getString("versionName")
         val code = data.getInt("versionCode")
         val sha = data.getString("sha256")
-        check(snapshot.matches(Regex("[0-9]{2}")) && snapshot.toInt() + 1 == code)
-        check(version.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+")) && sha.matches(Regex("[a-f0-9]{64}")))
+        if (!(snapshot.matches(Regex("[0-9]{2}")) && snapshot.toInt() + 1 == code) ||
+            !(version.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+")) && sha.matches(Regex("[a-f0-9]{64}"))))
+            throw UpdateException("اطلاعات نسخه در سرور معتبر نیست.")
         AvailableUpdate(snapshot, version, code, sha).takeIf { code > code(installed()) }
     }
 
@@ -51,13 +54,13 @@ internal class AppUpdate(private val context: Context) {
                         val count = input.read(bytes)
                         if (count < 0) break
                         size += count
-                        check(size <= 40L * 1024 * 1024)
+                        if (size > 40L * 1024 * 1024) throw UpdateException("فایل نسخه بزرگ‌تر از حد مجاز است.")
                         out.write(bytes, 0, count)
                     }
                 }
             }
             validate(partial, update)
-            check(partial.renameTo(file))
+            if (!partial.renameTo(file)) throw UpdateException("ذخیرهٔ فایل دریافتی ممکن نشد.")
             return file
         } finally {
             partial.delete()
@@ -78,13 +81,18 @@ internal class AppUpdate(private val context: Context) {
                 digest.update(bytes, 0, count)
             }
         }
-        check(digest.digest().joinToString("") { "%02x".format(it) } == update.sha256)
-        val archive = requireNotNull(pm.getPackageArchiveInfo(file.absolutePath, signingFlag))
+        if (digest.digest().joinToString("") { "%02x".format(it) } != update.sha256)
+            throw UpdateException("اثر انگشت فایل با سرور نمی‌خواند؛ دوباره دریافت کنید.")
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, signingFlag)
+            ?: throw UpdateException("فایل دریافتی بستهٔ اندروید سالم نیست.")
         val current = installed()
         val signer = signatures(current)
-        check(archive.packageName == context.packageName && archive.versionName == update.name &&
-            code(archive) == update.code.toLong() && code(archive) > code(current) &&
-            signer.isNotEmpty() && signer == signatures(archive))
+        if (archive.packageName != context.packageName || archive.versionName != update.name ||
+            code(archive) != update.code.toLong())
+            throw UpdateException("نام بسته یا شمارهٔ نسخهٔ فایل با اعلام سرور نمی‌خواند.")
+        if (code(archive) <= code(current)) throw UpdateException("این نسخه از نسخهٔ نصب‌شده جدیدتر نیست.")
+        if (signer.isEmpty() || signer != signatures(archive))
+            throw UpdateException("امضای فایل با امضای برنامهٔ نصب‌شده یکی نیست؛ نصب انجام نمی‌شود.")
     }
 
     @Suppress("DEPRECATION")
@@ -107,7 +115,8 @@ internal class AppUpdate(private val context: Context) {
         connection.useCaches = false
         connection.instanceFollowRedirects = false
         try {
-            check(connection.responseCode == 200)
+            val status = connection.responseCode
+            if (status != 200) throw UpdateException("سرور پاسخ $status داد.")
             return connection.inputStream.use(read)
         } finally {
             connection.disconnect()

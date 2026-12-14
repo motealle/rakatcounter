@@ -24,8 +24,12 @@ internal fun defaultPrayer(minute: Int, times: PrayerTimes?, finished: Set<Strin
     val schedule = times ?: PrayerTimes(300, 420, 720, 1080)
     return schedule.advise(minute, finished) ?: when {
         minute < schedule.dawn -> "عشا"
-        minute < schedule.noon -> "صبح"
-        minute < schedule.sunset -> if ("ظهر" in finished || minute >= schedule.noon + 150) "عصر" else "ظهر"
+        minute < schedule.noon -> if ("صبح" in finished) "ظهر" else "صبح"
+        minute < schedule.sunset -> when {
+            "ظهر" in finished && "عصر" in finished -> "مغرب"
+            "ظهر" in finished || minute >= schedule.noon + 150 -> "عصر"
+            else -> "ظهر"
+        }
         minute >= schedule.sunset + 75 -> "عشا"
         else -> "مغرب"
     }

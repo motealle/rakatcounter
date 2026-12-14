@@ -409,7 +409,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
     fun clock(at: Long): PrayerClock? = clockForPhase(at)?.let { clock ->
         if (clock.deadline == null) clock else clock.copy(
             deadline = if (visualPriority) maxOf(clock.normalEnd, visualDeadline(at)) else clock.deadline,
-            triggerFrom = transitionStart(window()).coerceIn(clock.start, clock.normalEnd))
+            triggerFrom = transitionStart(window()).coerceIn(clock.start, maxOf(clock.start, clock.normalEnd)))
     }
 
     private fun clockForPhase(at: Long): PrayerClock? {
@@ -844,6 +844,7 @@ internal class Fusion(private val floor: Boolean, private val target: Int,
             val guess = Guess(now, phase, stages[phase], .78f, movement, voice, timing,
                 false, pocket, words = "مکث پس از صلوات", dwell = dwell, pace = speed)
             diagnostic = ""
+            future.clear()
             commit(Step(guess, vector.takeIf { movement >= .34f }))
             return guess
         }

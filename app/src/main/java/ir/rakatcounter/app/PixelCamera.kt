@@ -31,6 +31,7 @@ internal class PixelCamera(
     private val thread = HandlerThread("prayer-pixels").apply { start() }
     private val worker = Handler(thread.looper)
     private val closed = AtomicBoolean()
+    @Volatile private var opening = false
     private var camera: CameraDevice? = null
     private var reader: ImageReader? = null
     private var stream: CameraCaptureSession? = null
@@ -61,17 +62,25 @@ internal class PixelCamera(
                 val input = ImageReader.newInstance(selected.width, selected.height, ImageFormat.YUV_420_888, 2)
                 reader = input
                 input.setOnImageAvailableListener({ process(it) }, worker)
+                opening = true
                 manager.openCamera(lens.first, object : CameraDevice.StateCallback() {
                     override fun onOpened(device: CameraDevice) {
-                        if (closed.get()) { device.close(); return }
+                        opening = false
+                        if (closed.get()) { device.close(); thread.quitSafely(); return }
                         camera = device
                         val ranges = lens.second[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty()
                         connect(device, input, ranges.filter { it.upper >= 8 }.minByOrNull { it.upper })
                     }
-                    override fun onDisconnected(device: CameraDevice) { device.close(); fail("Camera disconnected") }
-                    override fun onError(device: CameraDevice, error: Int) { device.close(); fail("Camera error $error") }
+                    override fun onDisconnected(device: CameraDevice) {
+                        opening = false; device.close()
+                        if (closed.get()) thread.quitSafely() else fail("Camera disconnected")
+                    }
+                    override fun onError(device: CameraDevice, error: Int) {
+                        opening = false; device.close()
+                        if (closed.get()) thread.quitSafely() else fail("Camera error $error")
+                    }
                 }, worker)
-            } catch (error: Exception) { fail("Camera operation failed", error) }
+            } catch (error: Exception) { opening = false; fail("Camera operation failed", error) }
         }
     }
 
@@ -192,11 +201,11 @@ internal class PixelCamera(
     fun stop() {
         if (!closed.compareAndSet(false, true)) return
         worker.post {
-            worker.removeCallbacksAndMessages(null)
             stream?.close()
             camera?.close()
             reader?.close()
-            thread.quitSafely()
+            // اگر بازشدن دوربین هنوز تمام نشده، رشته باید بماند تا onOpened برسد و دوربین بسته شود.
+            if (!opening) thread.quitSafely()
         }
     }
 

@@ -168,8 +168,23 @@ class PrayerSession : Service(), SensorEventListener {
     private fun trace(floor: Boolean, live: Boolean) = LabRun(traceId, floor,
         if (live) frames.takeLast(360) else frames.toList(), (guesses + visualPhases).sortedBy { it.elapsed }, target = request?.target ?: 4)
 
+    private var tickFaults = 0
+
     private val tick = object : Runnable {
         override fun run() {
+            try {
+                step()
+            } catch (error: RuntimeException) {
+                // یک خطای پیش‌بینی‌نشده در تحلیل نباید جلسه و برنامه را بیندازد؛ حلقه ادامه می‌یابد.
+                tickFaults++
+                if (tickFaults == 1 || tickFaults % 50 == 0)
+                    log("خطای داخلی تحلیل · ${error.javaClass.simpleName}", "warn")
+                if (tickFaults >= 400) { finish(false, "خطای داخلی تکرارشونده؛ جلسه بسته شد."); return }
+                if (request != null) handler.postDelayed(this, 65)
+            }
+        }
+
+        private fun step() {
             val session = request ?: return
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - startedAt
@@ -323,6 +338,15 @@ class PrayerSession : Service(), SensorEventListener {
         val session = pending
         pending = null
         if (session == null) {
+            // اندروید پس از startForegroundService انتظار startForeground دارد؛ بدون آن برنامه می‌افتد.
+            runCatching {
+                val idle = Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_app)
+                    .setContentTitle("رکعت‌شمار").build()
+                if (Build.VERSION.SDK_INT >= 34)
+                    startForeground(notificationId, idle, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                else startForeground(notificationId, idle)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -331,6 +355,7 @@ class PrayerSession : Service(), SensorEventListener {
         val useMic = session.listen && checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         request = session
+        tickFaults = 0
         paceSetting = session.pace.bounded()
         floor = session.floor
         session.city?.let { city ->

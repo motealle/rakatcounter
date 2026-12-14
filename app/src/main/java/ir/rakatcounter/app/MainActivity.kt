@@ -414,6 +414,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onPause() {
         stopVoice = true
+        if (locating) { locator.cancel(); locating = false; locationNote = "یافتن موقعیت متوقف شد؛ دوباره بزنید." }
         stopCameraTest()
         sensors.unregisterListener(this)
         movement = null
@@ -503,7 +504,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 try {
                     startForegroundService(Intent(this, PrayerSession::class.java))
                     manualPrayer = false
-                } catch (_: IllegalStateException) {
+                } catch (_: RuntimeException) {
                     PrayerSession.pending = null
                     position = "جلسه آغاز نشد. دوباره از صفحهٔ شمارش امتحان کنید."
                 }
@@ -1635,13 +1636,22 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 result.onSuccess {
                     availableUpdate = it
                     updateStatus = if (it == null) "آخرین نسخه نصب است." else "نسخهٔ ${fa(it.snapshot)} آمادهٔ دانلود است."
-                }.onFailure { updateStatus = "بررسی نسخه ممکن نشد. اتصال اینترنت را بررسی کنید و دوباره بزنید." }
+                }.onFailure { updateStatus = (it as? UpdateException)?.let { e -> "بررسی نسخه ممکن نشد: ${e.reason}" }
+                    ?: "بررسی نسخه ممکن نشد. اتصال اینترنت را بررسی کنید و دوباره بزنید." }
             }
         }
     }
 
     private fun installUpdate(file: java.io.File) {
-        if (PrayerSession.view.value.active || !file.isFile) return
+        if (PrayerSession.view.value.active) {
+            updateStatus = "نصب در حین نماز انجام نمی‌شود؛ پس از پایان جلسه دوباره بزنید."
+            return
+        }
+        if (!file.isFile) {
+            downloadedUpdate = null
+            updateStatus = "فایل دریافتی پاک شده است؛ دوباره دریافت کنید."
+            return
+        }
         if (!packageManager.canRequestPackageInstalls()) {
             updateStatus = "برای نصب، در صفحهٔ اندروید اجازهٔ نصب از رکعت‌شمار را بدهید."
             runCatching {
@@ -1670,7 +1680,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     downloadedUpdate = it
                     updateStatus = "فایل بررسی و آمادهٔ نصب شد."
                     if (!isFinishing && !isDestroyed && tab == 3 && !active) installUpdate(it)
-                }.onFailure { updateStatus = "دریافت یا تأیید فایل موفق نبود. دوباره تلاش کنید." }
+                }.onFailure { updateStatus = (it as? UpdateException)?.let { e -> "دریافت یا تأیید فایل موفق نبود: ${e.reason}" }
+                    ?: "دریافت فایل قطع شد. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید." }
             }
         }
     }

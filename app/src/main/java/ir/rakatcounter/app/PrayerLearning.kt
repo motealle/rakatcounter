@@ -162,9 +162,9 @@ internal class PrayerLearning(context: Context) : SQLiteOpenHelper(context, "pra
                 }
                 if (next?.confirmed == true && FloorPeriod.from(moment.phase) != null &&
                     next.phase == (moment.phase + 1) % 6 && elapsed in 900L..40000L) {
-                    db.insertOrThrow("duration", null, ContentValues().apply {
+                    db.insertWithOnConflict("duration", null, ContentValues().apply {
                         put("run", run); put("start", moment.at); put("phase", moment.phase); put("ms", elapsed)
-                    })
+                    }, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE)
                 }
             }
             CameraPose.entries.forEach { pose ->

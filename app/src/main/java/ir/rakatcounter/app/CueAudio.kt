@@ -170,7 +170,7 @@ internal class RoutedCueOutput(
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         fun routed() = generation == ticket && output.routedDevice?.id == deviceId
         fun available() = candidates().any { it.id == deviceId }
-        val routing = android.media.AudioRouting.OnRoutingChangedListener {
+        val routing = AudioTrack.OnRoutingChangedListener {
             if (!routed()) runCatching { output.setVolume(0f) }
         }
         try {
