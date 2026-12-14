@@ -17,12 +17,12 @@ def read_screen():
 def lookup(text):
     return next((node for node in read_screen().iter("node") if text in (node.get("text"), node.get("content-desc"))), None)
 
-def lookup_scrolling(text, swipes=4):
+def lookup_scrolling(text, swipes=4, start=1530):
     for _ in range(swipes + 1):
         node = lookup(text)
         if node is not None:
             return node
-        adb("shell", "input", "swipe", "540", "1530", "540", "760", "350")
+        adb("shell", "input", "swipe", "540", str(start), "540", "500", "350")
         time.sleep(0.5)
     return None
 
@@ -176,7 +176,7 @@ if version >= 5:
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")
     press("شمارش")
-    lookup_scrolling("پایان نماز", 6)
+    lookup_scrolling("پایان نماز", 8, 1300)
     press("پایان نماز")
     print("Live session correction and timeline passed")
 
@@ -211,7 +211,7 @@ if version >= 5:
             during = adb("shell", "settings", "get", "global", "zen_mode").strip()
             if during != "1":
                 raise RuntimeError(f"Expected priority mode during the session, got {during}")
-            lookup_scrolling("پایان نماز", 6)
+            lookup_scrolling("پایان نماز", 8, 1300)
             press("پایان نماز")
             after = None
             for _ in range(15):
