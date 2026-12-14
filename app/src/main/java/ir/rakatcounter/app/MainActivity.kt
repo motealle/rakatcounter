@@ -326,7 +326,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         poseBeep = preferences.getBoolean("pose-beep", true)
         sessionTakbir = preferences.getBoolean("session-takbir", true)
         takbirOnTiming = preferences.getBoolean("takbir-timed", true)
-        autoFeedback = preferences.getBoolean("feedback-auto", false)
+        autoFeedback = preferences.getBoolean("feedback-auto-v2", true)
         autoPrayer = preferences.getBoolean("auto-prayer", true)
         paceSetting = PaceSetting(preferences.getInt("prayer-pace", 100),
             preferences.getBoolean("prayer-pace-auto", true)).bounded()
@@ -2155,12 +2155,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Switch(checked = autoFeedback, onCheckedChange = {
                     autoFeedback = it
-                    preferences.edit().putBoolean("feedback-auto", it).apply()
+                    preferences.edit().putBoolean("feedback-auto-v2", it).apply()
                     if (!it) FeedbackOutbox.discardDiagnostics(this@MainActivity)
                 })
-                Label("ارسال خودکار گزارش فنی جلسه", Cream, 13)
+                Label("ارسال خودکار گزارش فنی جلسه (برای بهبود تشخیص)", Cream, 13)
             }
-            Label("اختیاری. تعداد رکعت، مدت جلسه، شمار رویدادها، مدل گوشی و نسخهٔ اندروید فرستاده می‌شود. صدا، موقعیت و دادهٔ خام حسگر ارسال نمی‌شود.", Muted, 13)
+            Label("پیش‌فرض روشن و هر زمان خاموش‌شدنی. فقط عددهای مشتق‌شده فرستاده می‌شود: تعداد رکعت، مدت، موضع‌های برآوردشده با زمانشان، ویژگی‌های عددیِ ماسک تصویر و شمار ضربه‌های صدا. هیچ عکس، ویدیو، صدا یا موقعیتی ارسال نمی‌شود.", Muted, 13)
             Label("رضایت از این نسخه", Cream, 14)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (score in 1..5) FilterChip(selected = rating == score, onClick = { rating = score },

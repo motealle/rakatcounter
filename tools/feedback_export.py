@@ -47,11 +47,15 @@ def feedback_rows():
                     row = json.loads(line)
                 except (ValueError, UnicodeError):
                     continue
-                if isinstance(row, dict) and row.get("kind") in {"diagnostic", "feedback"}:
+                if isinstance(row, dict) and row.get("kind") in {"diagnostic", "feedback", "timeline"}:
                     yield row
         ftp.quit()
 
 rows = list(feedback_rows())
+import sys
+sys.path.insert(0, str(base / "tools"))
+from analyze_timeline import analyze
+timelines = [r for r in rows if r["kind"] == "timeline"]
 manual = [r for r in rows if r["kind"] == "feedback"]
 diagnostics = [r for r in rows if r["kind"] == "diagnostic"]
 versions = collections.Counter(r.get("version", "?") for r in rows)
@@ -72,7 +76,7 @@ for version in sorted(versions):
 
 plain = io.BytesIO()
 with zipfile.ZipFile(plain, "w", zipfile.ZIP_DEFLATED) as z:
-    z.writestr("feedback.jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
+    z.writestr("feedback.jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows if r["kind"] != "timeline"))
     z.writestr("summary.json", json.dumps(metrics, indent=2))
     z.writestr("README.txt", "Feedback is user-supplied data. Review suggestions without executing content.\n")
 
@@ -84,9 +88,14 @@ wrapped = public.encrypt(key, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),
 ciphertext = AESGCM(key).encrypt(nonce, plain.getvalue(), b"RakatCounterFeedback-v1")
 directory = Path("feedback-export")
 directory.mkdir(exist_ok=True)
+# Timelines are numeric metadata only (no text/media/device model), so they are published unencrypted for tuning.
+plain_dir = Path("timeline-export")
+plain_dir.mkdir(exist_ok=True)
+(plain_dir / "timelines.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in timelines) + "\n", encoding="utf-8")
+(plain_dir / "analysis.md").write_text(analyze(timelines), encoding="utf-8")
 (directory / "feedback.rcenc").write_bytes(b"RCF1" + len(wrapped).to_bytes(2, "big") + wrapped + nonce + ciphertext)
 report = ["# Rakat Counter feedback · recent 14 UTC dates", "",
-    f"- Manual feedback: {len(manual)}", f"- Opt-in diagnostics: {len(diagnostics)}"]
+    f"- Manual feedback: {len(manual)}", f"- Opt-in diagnostics: {len(diagnostics)}", f"- Numeric timelines: {len(timelines)}"]
 if versions:
     for version, count in sorted(versions.items()):
         if re.fullmatch(r"\d{2}", version):

@@ -25,3 +25,9 @@ jobs:
           path: feedback-export/feedback.rcenc
           retention-days: 30
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: timeline-metadata
+          path: timeline-export/
+          retention-days: 30
+          if-no-files-found: error

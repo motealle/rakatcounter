@@ -128,4 +128,28 @@ class VisionSimulationTest {
         assertTrue("Bow", totals.getValue("Bow").pct >= 85)
         assertTrue("Stand", totals.getValue("Stand").pct >= 85)
     }
+
+    /** نشستنِ واقعی: بدن کاملاً از قاب بیرون است (ماسک صفر). باید بی‌درنگ و با اطمینان بالا «نشستن» دیده شود. */
+    @Test fun emptyFrameAfterSajdaIsSit() {
+        val r = Random(3)
+        val vision = VisualEvidence()
+        vision.exposureLocked = true
+        val belief = PostureBelief()
+        val ceiling = 150f
+        val stand = Shape(.14f, .35f, 40f)
+        val sajda = Shape(1.3f, 1.6f, 15f, true)
+        val none = Shape(0f, 0f, 0f)
+        var t = 1000L
+        var cue: VisualCue? = null
+        fun feed(shape: Shape, ms: Long) {
+            val end = t + ms
+            while (t < end) { cue = vision.observe(t, frame(shape, ceiling, r, t / 1000f), w, h); belief.step(t, .05f, cue); t += 125 }
+        }
+        feed(stand, 9000); feed(sajda, 4500)
+        feed(none, 2500)
+        val sit = cue!!
+        assertTrue("pose=${sit.pose} cover=${sit.coverage} luma=${sit.lumaRatio}", sit.pose == CameraPose.Sit)
+        assertTrue("empty flag", sit.empty)
+        assertTrue("conf=${sit.confidence}", sit.confidence >= .9f)
+    }
 }

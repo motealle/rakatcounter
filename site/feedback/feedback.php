@@ -57,6 +57,32 @@ if ($kind === 'feedback') {
     }
     $event['model'] = $model;
     $event['finished'] = $finished;
+} elseif ($kind === 'timeline') {
+    // خط‌زمان فنی فشرده: فقط آرایه‌های عددی با طول و دامنهٔ محدود؛ هیچ متن آزادی ذخیره نمی‌شود.
+    $ranges = ['target' => [2, 4], 'completed' => [0, 4], 'seconds' => [0, 3000], 'android' => [26, 199]];
+    foreach ($ranges as $field => $range) {
+        $value = $input[$field] ?? null;
+        if (!is_int($value) || $value < $range[0] || $value > $range[1]) reply(422, ['error' => 'invalid_timeline']);
+        $event[$field] = $value;
+    }
+    $finished = $input['finished'] ?? null;
+    if (!is_bool($finished) || $event['completed'] > $event['target']) reply(422, ['error' => 'invalid_timeline']);
+    $event['finished'] = $finished;
+    $shapes = ['health' => [1, 6, 6], 'vis' => [80, 11, 11], 'fus' => [70, 4, 4], 'snd' => [40, 2, 2]];
+    foreach ($shapes as $field => [$maxRows, $minWidth, $maxWidth]) {
+        $rows = $input[$field] ?? null;
+        if (!is_array($rows) || count($rows) > $maxRows) reply(422, ['error' => 'invalid_timeline']);
+        if ($field === 'health') $rows = [$rows];
+        $clean = [];
+        foreach ($rows as $row) {
+            if (!is_array($row) || count($row) !== $maxWidth) reply(422, ['error' => 'invalid_timeline']);
+            foreach ($row as $cell) {
+                if (!is_int($cell) || $cell < 0 || $cell > 1000000) reply(422, ['error' => 'invalid_timeline']);
+            }
+            $clean[] = array_values($row);
+        }
+        $event[$field] = $field === 'health' ? $clean[0] : $clean;
+    }
 } elseif ($kind !== 'probe') {
     reply(422, ['error' => 'invalid_kind']);
 }

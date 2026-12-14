@@ -170,6 +170,7 @@ class PrayerSession : Service(), SensorEventListener {
 
     private var tickFaults = 0
     private val belief = PostureBelief { paceSetting.percent }
+    private var telemetry = SessionTelemetry()
     private var fusedStage = -1
     private val rhythm = AudioRhythm()
     private var beeper: MelodyPlayer? = null
@@ -233,9 +234,11 @@ class PrayerSession : Service(), SensorEventListener {
                 vision?.takeIf { cameraStill && elapsed - it.at in 0..500 })
             logVisualDwell(sample.visual, elapsed)
             val fused = belief.step(elapsed, motion, sample.visual)
+            telemetry.vision(elapsed, sample.visual)
             if (fused.confidence >= .72f && fused.margin >= .35f && fused.sinceMs >= 500 && fused.stage != fusedStage) {
                 val firstStand = fusedStage < 0 && fused.stage == 0
                 fusedStage = fused.stage
+                telemetry.fused(elapsed, fused, tracker.phase)
                 timeline.add(now - fused.sinceMs to fused.stage)
                 if (timeline.size > 120) timeline.removeAt(0)
                 state.value = state.value.copy(timeline = timeline.toList())
@@ -384,6 +387,7 @@ class PrayerSession : Service(), SensorEventListener {
         }
         startedAt = SystemClock.elapsedRealtime()
         belief.reset()
+        telemetry = SessionTelemetry()
         rhythm.reset()
         timeline.clear()
         fusedStage = -1
@@ -496,8 +500,8 @@ class PrayerSession : Service(), SensorEventListener {
                     closeVoice = FloorImage.nearVoice(acoustic)?.let { now to it }
                     acousticAt = now
                     if (now >= mutedUntil) when (rhythm.observe(now - startedAt, acoustic.level, acoustic.noise)) {
-                        RhythmEvent.Tasbih -> { belief.tasbih(now - startedAt); log("الگوی ذکر سه‌گانه شنیده شد", "voice") }
-                        RhythmEvent.Impact -> belief.impact(now - startedAt)
+                        RhythmEvent.Tasbih -> { belief.tasbih(now - startedAt); telemetry.sound(now - startedAt, 1); log("الگوی ذکر سه‌گانه شنیده شد", "voice") }
+                        RhythmEvent.Impact -> { belief.impact(now - startedAt); telemetry.sound(now - startedAt, 0) }
                         null -> Unit
                     }
                     if (acoustic.peak > 0f && now >= mutedUntil) {
@@ -972,9 +976,11 @@ class PrayerSession : Service(), SensorEventListener {
             runCatching { LabTrace(this).save(result) }
             state.value = state.value.copy(trace = result)
             val prefs = getSharedPreferences("prayer", MODE_PRIVATE)
-            if (prefs.getBoolean("feedback-auto", false)) runCatching {
+            if (prefs.getBoolean("feedback-auto-v2", true)) runCatching {
                 FeedbackOutbox.auto(this, completed, session.target, state.value.completed, acceptedMoves,
                     voiceHits, (SystemClock.elapsedRealtime() - startedAt) / 1000)
+                if (!telemetry.isEmpty()) FeedbackOutbox.timeline(this, completed, session.target, state.value.completed,
+                    (SystemClock.elapsedRealtime() - startedAt) / 1000, telemetry)
             }
             val edit = prefs.edit().putString("last-session-log", state.value.lines.joinToString("\n") { it.formatted() })
                 .putString("last-session-lines", org.json.JSONArray(state.value.lines.map {

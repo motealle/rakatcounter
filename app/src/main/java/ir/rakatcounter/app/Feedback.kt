@@ -29,11 +29,23 @@ internal object FeedbackOutbox {
     fun auto(context: Context, finished: Boolean, target: Int, completed: Int,
         moves: Int, voiceMatches: Int, seconds: Long) {
         val consent = context.getSharedPreferences("prayer", Context.MODE_PRIVATE)
-        if (!consent.getBoolean("feedback-auto", false)) return
+        if (!consent.getBoolean("feedback-auto-v2", true)) return
         append(context, event(context, "diagnostic")
             .put("finished", finished).put("target", target).put("completed", completed)
             .put("moves", moves).put("voice_matches", voiceMatches).put("seconds", seconds)
             .put("android", Build.VERSION.SDK_INT).put("model", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)))
+    }
+
+    /** خط‌زمان فشردهٔ فنی جلسه (فقط عدد): ویژگی‌های ماسک تصویر، موضع برآوردشده و رویدادهای صدا. بدون تصویر و صدا. */
+    fun timeline(context: Context, finished: Boolean, target: Int, completed: Int, seconds: Long, data: SessionTelemetry) {
+        val consent = context.getSharedPreferences("prayer", Context.MODE_PRIVATE)
+        if (!consent.getBoolean("feedback-auto-v2", true)) return
+        fun rows(list: List<IntArray>) = org.json.JSONArray().also { out -> list.forEach { out.put(org.json.JSONArray(it.toList())) } }
+        append(context, event(context, "timeline")
+            .put("finished", finished).put("target", target).put("completed", completed).put("seconds", seconds)
+            .put("android", Build.VERSION.SDK_INT)
+            .put("health", org.json.JSONArray(data.health().toList()))
+            .put("vis", rows(data.visual())).put("fus", rows(data.posture())).put("snd", rows(data.sounds())))
     }
 
     fun manual(context: Context, rating: Int, text: String, source: String = "settings") {
@@ -46,7 +58,7 @@ internal object FeedbackOutbox {
             val folder = directory(context)
             val queue = folder.listFiles().orEmpty().filter { it.extension == "json" }.sortedBy { it.lastModified() }
             if (queue.size >= 100) {
-                val disposable = queue.firstOrNull { it.name.startsWith("diagnostic-") } ?: queue.first()
+                val disposable = queue.firstOrNull { it.name.startsWith("diagnostic-") || it.name.startsWith("timeline-") } ?: queue.first()
                 check(disposable.delete())
             }
             val path = "${event.getString("kind")}-${event.getString("id")}"
@@ -70,7 +82,7 @@ internal object FeedbackOutbox {
     }
 
     fun discardDiagnostics(context: Context) = synchronized(guard) {
-        directory(context).listFiles().orEmpty().filter { it.name.startsWith("diagnostic-") }
+        directory(context).listFiles().orEmpty().filter { it.name.startsWith("diagnostic-") || it.name.startsWith("timeline-") }
             .forEach { it.delete() }
     }
 
@@ -85,8 +97,8 @@ internal object FeedbackOutbox {
             val body = synchronized(guard) {
                 if (!file.exists()) null else file.readBytes()
             } ?: continue
-            if (file.name.startsWith("diagnostic-") &&
-                !context.getSharedPreferences("prayer", Context.MODE_PRIVATE).getBoolean("feedback-auto", false)) {
+            if ((file.name.startsWith("diagnostic-") || file.name.startsWith("timeline-")) &&
+                !context.getSharedPreferences("prayer", Context.MODE_PRIVATE).getBoolean("feedback-auto-v2", true)) {
                 file.delete()
                 continue
             }

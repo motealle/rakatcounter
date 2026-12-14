@@ -70,7 +70,7 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
         if (dt > 0) predict(now, dt / 1000.0, motion)
         if (cue != null && cue.usable && cue.pose != null && now - cue.at in 0..600 && cue.at != lastVisionAt) {
             lastVisionAt = cue.at
-            applyVision(cue.pose, cue.confidence.coerceIn(.3f, .95f), cue.stableFor)
+            applyVision(cue.pose, cue.confidence.coerceIn(.3f, .95f), cue.stableFor, cue.empty)
         }
         return estimate(now)
     }
@@ -124,7 +124,7 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
         normalize()
     }
 
-    private fun applyVision(pose: CameraPose, confidence: Float, stable: Long) {
+    private fun applyVision(pose: CameraPose, confidence: Float, stable: Long, empty: Boolean) {
         // اگر تصویر پایدار نیست، فقط نیمی از وزن را بدهیم تا لرزش قاب برآورد را نپراند.
         val weight = if (stable >= 420) 1.0 else .55
         val like = DoubleArray(n) { stage -> likelihood(pose, stage, confidence.toDouble()) }
@@ -134,6 +134,10 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
         if (pose == CameraPose.Sajda && confidence >= .85f && stable >= 700) {
             for (i in intArrayOf(0, 1, 2, 4, tashahhud)) like[i] *= .03
             floorStage = maxOf(floorStage, if (best >= 4) 5 else 3)
+        } else if (pose == CameraPose.Sit && empty && confidence >= .9f && stable >= 700 && best in 3..4) {
+            // قاب کاملاً خالی بلافاصله پس از سجدهٔ اول: نشستن میان دو سجده است، نه قیام و نه رکوع.
+            for (i in intArrayOf(0, 1, 2, 3, 5)) like[i] *= .03
+            floorStage = maxOf(floorStage, 4)
         } else if (pose == CameraPose.Bow && confidence >= .85f && stable >= 1200) {
             for (i in intArrayOf(0, 3, 4, 5, tashahhud)) like[i] *= .1
             floorStage = maxOf(floorStage, 1)

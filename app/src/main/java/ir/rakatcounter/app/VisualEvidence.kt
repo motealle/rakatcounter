@@ -34,7 +34,9 @@ internal data class VisualCue(
     /** سهم پوشش در لبهٔ پایین قاب و در مرکز (برای قیام: هر دو کم). */
     val bottomCover: Float = 0f, val centerCover: Float = 0f,
     /** «تیزی» مرکزی: ستون‌های وسط بسیار بلندتر از کناره‌ها (دست‌های قنوت به‌سوی دوربین). */
-    val tip: Float = 0f
+    val tip: Float = 0f,
+    /** قاب کاملاً بی‌ماسک و روشن: فقط سقف دیده می‌شود (نشانهٔ قطعی نشستن پس از سجده). */
+    val empty: Boolean = false
 ) {
     fun sees(target: CameraPose, threshold: Float = .80f) =
         usable && (pose == target || target == CameraPose.Stand && pose == CameraPose.Qunut) &&
@@ -169,6 +171,8 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
         prevMean = meanG
 
         val roomBright = meanB >= 55f
+        // «نشستن» پس از سجده: بدن از قاب بیرون است؛ پوششِ لبهٔ پایین، مرکز و کل صفر و روشنایی هم‌سطح پس‌زمینه.
+        val empty = roomBright && cover < .025f && bottomCover < .04f && centerCover < .04f && lumaRatio >= .9f
         val near = proximityNear()
         val rawCover = roomBright && cover >= (if (covered) .38f else if (near) .44f else .56f) &&
             lumaRatio <= (if (covered) .72f else if (near) .66f else .58f)
@@ -192,7 +196,7 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
             motion > .18f -> reason = "حرکت در قاب"
             covered -> { confidence = .70f + .22f * (coverDwell / 4000f).coerceAtMost(1f); zero = CameraPose.Sajda }
             else -> {
-                val guess = zeroSample(at, cover, extent, bottomCover, centerCover, tip)
+                val guess = zeroSample(at, cover, extent, bottomCover, centerCover, tip, empty)
                 zero = guess.first
                 confidence = guess.second
             }
@@ -239,14 +243,16 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
                 covered -> "قاب تاریک · سایهٔ بدن"
                 shown == CameraPose.Qunut -> "تیزی مرکزی · دست‌ها به‌سوی دوربین"
                 else -> "پوشش قاب و جای بدن"
-            }, cover, lumaRatio, extent, reason, true, bottomCover, centerCover, tip)
+            }, cover, lumaRatio, extent, reason, true, bottomCover, centerCover, tip, empty && shown == CameraPose.Sit)
     }
 
-    private fun zeroSample(at: Long, cover: Float, extent: Float, bottom: Float, center: Float, tip: Float): Pair<CameraPose?, Float> {
+    private fun zeroSample(at: Long, cover: Float, extent: Float, bottom: Float, center: Float, tip: Float, empty: Boolean): Pair<CameraPose?, Float> {
         val s = stand
         val bowLow = if (s != null) s.cover + .11f else .26f
         val grown = cover >= bowLow || s != null && extent >= s.extent + .20f
         val afterSajda = lastStrong == CameraPose.Sajda
+        // قاب کاملاً خالی پس از سجده فقط «نشستن» است؛ به مبنای قیام و آستانه‌های نسبی نیازی نیست.
+        if (afterSajda && empty) { bowSince = -1L; tipSince = -1L; return CameraPose.Sit to .93f }
         // رکوع: حجم ماسک میانی که بالا آمده و می‌ماند. پس از سجده رکوع ممکن نیست (قفل ترتیب)؛ آن حالت برخاستن است.
         if (grown && extent >= .25f && cover < .62f && !afterSajda) {
             if (bowSince < 0) bowSince = at
