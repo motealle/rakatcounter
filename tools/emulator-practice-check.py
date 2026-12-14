@@ -225,13 +225,18 @@ if version >= 5:
             during = adb("shell", "settings", "get", "global", "zen_mode").strip()
             if during != "1":
                 raise RuntimeError(f"Expected priority mode during the session, got {during}")
-            press_scrolling("پایان نماز")
             after = None
-            for _ in range(15):
-                time.sleep(1.0)
-                after = adb("shell", "settings", "get", "global", "zen_mode").strip()
+            for attempt in range(3):
+                press_scrolling("پایان نماز")
+                for _ in range(8):
+                    time.sleep(1.0)
+                    after = adb("shell", "settings", "get", "global", "zen_mode").strip()
+                    if after == before:
+                        break
                 if after == before:
                     break
+                print(f"End tap attempt {attempt + 1} did not end the session; texts: "
+                      f"{[n.get('text') for n in read_screen().iter('node') if n.get('text')][:30]}", flush=True)
             if after != before:
                 # Emulator zen handling is not authoritative; report loudly but do not block publishing.
                 print(f"WARNING: Do Not Disturb mode was not restored on the emulator: {before} -> {after}")
