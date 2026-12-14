@@ -39,7 +39,8 @@ internal data class SessionRequest(
     val mode: SessionMode, val device: Int?, val listen: Boolean,
     val autoPlacement: Boolean = false, val city: PrayerCity? = null, val silenceCalls: Boolean = false,
     val zone: java.time.ZoneId = iranZone, val pace: PaceSetting = PaceSetting(),
-    val wrist: Boolean = false, val camera: Boolean = false, val preview: Boolean = false
+    val wrist: Boolean = false, val camera: Boolean = false, val preview: Boolean = false,
+    val lockExposure: Boolean = false
 )
 
 internal data class SessionLogLine(val elapsed: Long, val text: String, val kind: String) {
@@ -665,7 +666,7 @@ class PrayerSession : Service(), SensorEventListener {
                     state.value = state.value.copy(cameraHint = label, cameraPreview = null)
                 }
             }
-        }, learned, ::freshCloseVoice, { proximity == true }).also { it.start() }
+        }, learned, ::freshCloseVoice, { proximity == true }, session.lockExposure).also { it.start() }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

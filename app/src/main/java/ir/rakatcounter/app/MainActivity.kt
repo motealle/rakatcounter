@@ -215,6 +215,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
     private var cameraEnabled by mutableStateOf(false)
     private var previewEnabled by mutableStateOf(false)
+    private var lockExposure by mutableStateOf(false)
+    private var calibrationProposal by mutableStateOf<ByteArray?>(null)
+    private var calibrationWarning by mutableStateOf("")
     private var framed by mutableStateOf(false)
     private var cameraHint by mutableStateOf("")
     private var visualPriority by mutableStateOf(false)
@@ -308,6 +311,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         autoPlacement = preferences.getBoolean("lab-auto-placement", true)
         cameraEnabled = !wearable && hasPrayerCamera() && preferences.getBoolean("visual-enabled", true)
         previewEnabled = preferences.getBoolean("visual-preview-v2", true)
+        lockExposure = preferences.getBoolean("camera-ae-lock", false)
         quietCalls = preferences.getBoolean("quiet-calls", false)
         quietGranted = CallQuiet(this).granted
         useVoice = preferences.getBoolean("lab-voice", true)
@@ -407,6 +411,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         quietGranted = quiet.granted
         if (!PrayerSession.view.value.active && PrayerSession.pending == null) quiet.restore()
         if (tab == 2 && !wearable && !active) startSensorPreview()
+        autoCheckUpdate()
     }
 
     private fun startSensorPreview() {
@@ -505,7 +510,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 PrayerSession.pending = SessionRequest(prayer, goal, pocket, explicitFloor, selected, device,
                     explicitFloor || detectPlacement || useVoice || selected != SessionMode.Silent,
                     detectPlacement, selectedCity, quietCalls, prayerZone, paceSetting, wearable,
-                    useCamera, useCamera && previewEnabled)
+                    useCamera, useCamera && previewEnabled, lockExposure)
                 trace = null
                 try {
                     startForegroundService(Intent(this, PrayerSession::class.java))
@@ -1136,7 +1141,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     @Composable
+    private fun UpdateBanner() {
+        val update = availableUpdate
+        if (update == null || active) return
+        PanelCard {
+            Label("نسخهٔ تازهٔ رکعت‌شمار (${fa(update.snapshot)}) موجود است", Gold, 16, true)
+            Label(if (downloadedUpdate != null) "فایل دریافت و راستی‌آزمایی شده است." else "برای نصب، دانلود را بزنید.", Muted, 13)
+            Primary(if (downloadedUpdate == null) "دانلود و نصب" else "نصب نسخهٔ تازه", enabled = !updateBusy) { getUpdate(update) }
+            if (updateStatus.isNotBlank()) Label(updateStatus, Mint, 12)
+        }
+    }
+
+    @Composable
     private fun Counter() {
+        UpdateBanner()
         if (active && !demo) {
             PanelCard {
                 val icon = if (prayerClock?.title == "قنوت") R.drawable.pose_qunut else when (stage) {
@@ -1161,7 +1179,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Label(if (visualPriority) "تأیید با دوربین" else "دوربین جلو", Cream, 13, true)
                         Label(cameraHint.ifBlank { "تصویر در دسترس نیست" }, if (visualPriority) Amber else Muted, 12, visualPriority)
                     }
-                    FramedCamera(cameraPreview, Modifier.size(72.dp))
+                    FramedCamera(cameraPreview, Modifier.width(112.dp))
                 }
                 PoseTimeline(poseTimeline)
                 val poses = trace?.guesses.orEmpty()
@@ -1328,23 +1346,32 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    /** کل قاب دوربین به‌صورت مستطیل؛ مربع روشن همان ناحیه‌ای است که به الگوریتم تحلیل می‌رسد. */
     @Composable
     private fun FramedCamera(bitmap: android.graphics.Bitmap?, modifier: Modifier) {
         val image = remember(bitmap) { bitmap?.asImageBitmap() }
         val glow = if (framed) Color(0xFF5AF79C) else Color(0xFF71DCA3)
-        Box(modifier.clip(CircleShape).background(Color.Black)
-            .border(2.dp, if (image != null) glow else Line, CircleShape), contentAlignment = Alignment.Center) {
+        val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: 1f
+        Box(modifier.aspectRatio(ratio).clip(RoundedCornerShape(10.dp)).background(Color.Black)
+            .border(2.dp, if (image != null) glow else Line, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
             if (image == null) CameraPlaceholder()
             else {
-                Image(image, contentDescription = "تصویر زندهٔ دوربین جلو", modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop)
+                Image(image, contentDescription = "کل قاب دوربین جلو", modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.FillBounds)
                 Canvas(Modifier.matchParentSize()) {
-                    val center = Offset(size.width * .5f, size.height * .44f)
-                    drawCircle(glow.copy(alpha = .31f), size.minDimension * .093f, center)
-                    drawOval(glow.copy(alpha = .24f), Offset(size.width * .35f, size.height * .54f),
-                        Size(size.width * .30f, size.height * .26f))
-                    drawOval(glow.copy(alpha = .68f), Offset(size.width * .30f, size.height * .19f),
-                        Size(size.width * .40f, size.height * .66f), style = Stroke(1.6.dp.toPx()))
+                    val side = minOf(size.width, size.height)
+                    val left = (size.width - side) / 2
+                    val top = (size.height - side) / 2
+                    val shade = Color.Black.copy(alpha = .55f)
+                    if (left > 0f) {
+                        drawRect(shade, Offset.Zero, Size(left, size.height))
+                        drawRect(shade, Offset(left + side, 0f), Size(left, size.height))
+                    }
+                    if (top > 0f) {
+                        drawRect(shade, Offset.Zero, Size(size.width, top))
+                        drawRect(shade, Offset(0f, top + side), Size(size.width, top))
+                    }
+                    drawRect(glow, Offset(left, top), Size(side, side), style = Stroke(1.6.dp.toPx()))
                 }
             }
         }
@@ -1656,6 +1683,27 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
         } }
+    }
+
+    /** بررسی بی‌صدای نسخهٔ تازه هنگام باز شدن برنامه (حداکثر هر ۶ ساعت)؛ در صورت وجود، فایل هم از پیش دریافت و راستی‌آزمایی می‌شود. */
+    private fun autoCheckUpdate() {
+        val now = System.currentTimeMillis()
+        if (updateBusy || active || now - preferences.getLong("update-checked-at", 0L) < 6 * 3600_000L) return
+        updateBusy = true
+        thread(name = "auto-app-update") {
+            val found = runCatching { updater.latest() }
+            runOnUiThread {
+                updateBusy = false
+                found.onSuccess { preferences.edit().putLong("update-checked-at", System.currentTimeMillis()).apply() }
+                val update = found.getOrNull() ?: return@runOnUiThread
+                availableUpdate = update
+                updateStatus = "نسخهٔ ${fa(update.snapshot)} آمادهٔ دانلود است."
+            }
+            if (found.getOrNull() != null) {
+                val file = runCatching { updater.download(found.getOrNull()!!) }.getOrNull()
+                runOnUiThread { if (file != null) { downloadedUpdate = file; updateStatus = "نسخهٔ تازه دریافت و بررسی شد؛ آمادهٔ نصب است." } }
+            }
+        }
     }
 
     private fun checkUpdate() {
@@ -1979,6 +2027,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 })
                 Label("نمایش تصویر حین نماز", Muted, 13)
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = lockExposure, enabled = cameraEnabled, onCheckedChange = {
+                    lockExposure = it
+                    preferences.edit().putBoolean("camera-ae-lock", it).apply()
+                })
+                Label("قفل نوردهی (آزمایشی؛ پیش‌فرض خاموش = دیافراگم خودکار)", Muted, 13)
+            }
             if (cameraEnabled) Label("گوشی را روی سطح ثابت، بین پا و مهر و با دوربین رو به بالا بگذارید. تصویر روی دستگاه پردازش می‌شود.", Muted, 13)
         }
         UpdatePanel()
@@ -2246,7 +2301,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                 }
             }
-        })
+        }, lockExposure = lockExposure)
         testCamera = probe
         probe.start()
     }
@@ -2267,16 +2322,27 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun captureCalibrationFrame(at: Long, luma: ByteArray) {
         val training = poseCalibration ?: return
-        val before = training.index
+        if (training.waiting) return
         training.offer(at, luma)
-        if (training.index == before) return
+        if (!training.waiting) return
+        // نمونه تا تأیید کاربر ذخیره نمی‌شود: تصویر نشان داده می‌شود و کاربر «تأیید» یا «تکرار» می‌زند.
+        calibrationProposal = training.proposal?.get(1)
+        calibrationWarning = training.warning()
+        poseCountdown = 0
+        calibrationTone(Melody.Sit)
+    }
+
+    private fun confirmCalibration() {
+        val training = poseCalibration ?: return
+        if (!training.waiting) return
+        training.confirm()
+        calibrationProposal = null
+        calibrationWarning = ""
         poseStep = training.index
         poseCountdown = 0
-        if (!training.complete) {
-            calibrationTone(Melody.Sit)
-            return
-        }
+        if (!training.complete) return
         poseCalibration = null
+        calibrationProposal = null
         calibrationSaving = true
         labNote = "در حال بررسی تفاوت پنج نمونه…"
         val camera = testCamera
@@ -2332,7 +2398,22 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Label("${fa(poseStep + 1)} از ${fa(training.steps.size)}", Muted, 13)
                 Label(pose.title, Mint, 34, true, Modifier.fillMaxWidth(), TextAlign.Center)
-                if (!training.armed && poseCountdown == 0) {
+                val proposal = calibrationProposal
+                if (training.waiting && proposal != null) {
+                    Label("این تصویر برای ${pose.title} ثبت شود؟", Cream, 15, true)
+                    Image(remember(proposal) { replayBitmap(proposal) }, contentDescription = "نمونهٔ گرفته‌شده",
+                        modifier = Modifier.fillMaxWidth(.7f).aspectRatio(CameraReplay.width.toFloat() / CameraReplay.height)
+                            .clip(RoundedCornerShape(10.dp)).border(1.dp, Line, RoundedCornerShape(10.dp)),
+                        contentScale = ContentScale.Fit)
+                    if (calibrationWarning.isNotBlank()) Label(calibrationWarning, Amber, 13)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Primary("تأیید و ادامه") { confirmCalibration() }
+                        OutlinedButton(onClick = {
+                            training.discard(); calibrationProposal = null; calibrationWarning = ""
+                            labNote = "همان موضع را دوباره آماده کنید."
+                        }) { Label("تکرار", Gold, 14) }
+                    }
+                } else if (!training.armed && poseCountdown == 0) {
                     if (labNote.isNotBlank()) Label(labNote, Muted, 13)
                     Primary("شروع شمارش معکوس · ${fa(training.preparationSeconds)} ثانیه") {
                         labNote = ""
@@ -2558,7 +2639,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Modifier.fillMaxWidth(), TextAlign.Center)
                     Label(labCue?.model.orEmpty(), Muted, 12)
                 }
-                FramedCamera(frame, Modifier.size(114.dp).align(Alignment.CenterHorizontally))
+                FramedCamera(frame, Modifier.fillMaxWidth(.6f).align(Alignment.CenterHorizontally))
+                Label("مربع روشن = ناحیه‌ای که به الگوریتم می‌رسد", Muted, 12)
                 TextButton(onClick = { showSamples = true }) { Label("ثبت نمونهٔ موضع", Gold, 14) }
                 if (showSamples) {
                     AlertDialog(onDismissRequest = { showSamples = false }, title = {

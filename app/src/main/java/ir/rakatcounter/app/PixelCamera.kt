@@ -26,7 +26,9 @@ internal class PixelCamera(
     private val onStatus: (String) -> Unit,
     private val learned: LearnedFloorModel? = null,
     private val nearVoice: () -> Float? = { null },
-    private val proximityNear: () -> Boolean = { false }
+    private val proximityNear: () -> Boolean = { false },
+    /** پرچم آزمایشی: قفل نوردهی خودکار (پیش‌فرض خاموش؛ دیافراگم خودکار دست‌نخورده می‌ماند). */
+    private val lockExposure: Boolean = false
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("prayer-pixels").apply { start() }
@@ -120,7 +122,7 @@ internal class PixelCamera(
     private fun connect(device: CameraDevice, input: ImageReader, fps: android.util.Range<Int>?, lockable: Boolean) {
         try {
             fpsRange = fps
-            lockAvailable = lockable
+            lockAvailable = lockable && lockExposure
             capture = request(device, input.surface, false)
             device.createCaptureSession(listOf(input.surface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
@@ -218,27 +220,27 @@ internal class PixelCamera(
         } catch (error: Exception) { fail("Camera operation failed", error) }
     }
 
+    /**
+     * کل قاب حسگر را (بدون برش) با همان جهت و آینه‌ای که کاربر می‌بیند برمی‌گرداند. تحلیل فقط مربع میانیِ
+     * همین قاب را می‌خواند؛ رابط کاربری همان مربع را نشان‌گذاری می‌کند.
+     */
     private fun previewFrame(image: Image): Bitmap {
-        val side = minOf(image.width, image.height)
-        val cropX = (image.width - side) / 2
-        val cropY = (image.height - side) / 2
-        val size = 500
-        val colors = IntArray(size * size)
+        val longest = 400
+        val scale = longest.toFloat() / maxOf(image.width, image.height)
+        val w = (image.width * scale).toInt().coerceAtLeast(2)
+        val h = (image.height * scale).toInt().coerceAtLeast(2)
+        val colors = IntArray(w * h)
         val luma = image.planes[0]
-        val columns = IntArray(size) { x -> cropX + x * side / size }
         val lumaOffset = luma.buffer.position()
-        for (y in 0 until size) {
-            val row = cropY + y * side / size
-            val lumaRow = lumaOffset + row * luma.rowStride
-            for (x in 0 until size) {
-                val column = columns[x]
-                val light = luma.buffer.get(lumaRow + column * luma.pixelStride).toInt() and 255
-                val gray = ((light - 124) * 1.34f + 124).toInt().coerceIn(0, 255)
-                colors[y * size + x] = 0xff000000.toInt() or (gray * 0x010101)
+        for (y in 0 until h) {
+            val lumaRow = lumaOffset + (y * image.height / h) * luma.rowStride
+            for (x in 0 until w) {
+                val light = luma.buffer.get(lumaRow + (x * image.width / w) * luma.pixelStride).toInt() and 255
+                colors[y * w + x] = 0xff000000.toInt() or (light * 0x010101)
             }
         }
-        val bitmap = Bitmap.createBitmap(colors, size, size, Bitmap.Config.ARGB_8888)
-        return Bitmap.createBitmap(bitmap, 0, 0, size, size, Matrix().apply {
+        val bitmap = Bitmap.createBitmap(colors, w, h, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(bitmap, 0, 0, w, h, Matrix().apply {
             postRotate(orientation.toFloat())
             postScale(-1f, 1f)
         }, false)

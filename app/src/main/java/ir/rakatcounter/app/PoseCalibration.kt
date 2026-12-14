@@ -12,7 +12,35 @@ internal class PoseCalibration(val qunutOnly: Boolean = false) {
     val pose get() = steps.getOrNull(index)
     val complete get() = index == steps.size
     val armed get() = poseStart != null
-    val preparationSeconds get() = if (pose == CameraPose.Qunut) 12 else 8
+    val preparationSeconds get() = if (pose == CameraPose.Qunut) 8 else 5
+
+    /** سه نمونهٔ گرفته‌شده که منتظر تأیید کاربرند؛ تا تأیید، ذخیره نمی‌شوند. */
+    var proposal: List<ByteArray>? = null
+        private set
+    val waiting get() = proposal != null
+
+    fun confirm() {
+        val current = pose ?: return
+        val taken = proposal ?: return
+        samples[current] = taken
+        proposal = null
+    }
+
+    fun discard() { proposal = null }
+
+    /** هشدار کیفیت برای نمونهٔ میانی؛ خالی یعنی مشکلی دیده نشد. */
+    fun warning(): String {
+        val frame = proposal?.get(1) ?: return ""
+        var sum = 0L
+        var white = 0
+        for (b in frame) { val v = b.toInt() and 255; sum += v; if (v >= 248) white++ }
+        val mean = sum / frame.size
+        return when {
+            white > frame.size * .35 -> "تصویر بیش از حد سفید (بیش‌نوردهی) است؛ نور مستقیم را کم کنید یا قفل نوردهی را در تنظیمات روشن کنید."
+            mean < 18 && pose != CameraPose.Sajda -> "تصویر بسیار تاریک است؛ مطمئن شوید عدسی پوشیده نیست."
+            else -> ""
+        }
+    }
 
     fun arm(now: Long) {
         if (armed || complete) return
@@ -36,6 +64,7 @@ internal class PoseCalibration(val qunutOnly: Boolean = false) {
     fun offer(now: Long, luma: ByteArray) {
         val current = pose ?: return
         val began = poseStart ?: return
+        if (proposal != null) return
         if (now < began + preparationSeconds * 1000L || expired(now) || now - lastFrame < 100 ||
             luma.size != CameraReplay.width * CameraReplay.height) return
         if (now - lastFrame > 500) stable.clear()
@@ -44,7 +73,7 @@ internal class PoseCalibration(val qunutOnly: Boolean = false) {
         if (previous != null && change(previous, luma) > 12) stable.clear()
         stable.add(luma.copyOf())
         if (stable.size >= 11) {
-            samples[current] = listOf(stable[0], stable[5], stable[10])
+            proposal = listOf(stable[0], stable[5], stable[10])
             retry()
         }
     }
