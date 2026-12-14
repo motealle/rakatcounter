@@ -17,6 +17,15 @@ def read_screen():
 def lookup(text):
     return next((node for node in read_screen().iter("node") if text in (node.get("text"), node.get("content-desc"))), None)
 
+def lookup_scrolling(text, swipes=4):
+    for _ in range(swipes + 1):
+        node = lookup(text)
+        if node is not None:
+            return node
+        adb("shell", "input", "swipe", "540", "1530", "540", "760", "350")
+        time.sleep(0.5)
+    return None
+
 def press(text):
     node = lookup(text)
     if node is None:
@@ -82,11 +91,13 @@ if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm
     if version >= 21:
         engine = "تطبیق الگوی تصویر · روی دستگاه" if version >= 22 else "مدل نقاط بدن · ML Kit"
         for _ in range(10):
-            if lookup("ثبت نمونهٔ موضع") is not None and lookup(engine) is not None:
+            if lookup("رکوع") is not None or lookup("قیام") is not None or lookup("نامطمئن") is not None:
                 break
             time.sleep(1)
-        if lookup("ثبت نمونهٔ موضع") is None or lookup(engine) is None:
+        if lookup_scrolling("ثبت نمونهٔ موضع") is None or lookup_scrolling(engine) is None:
             raise RuntimeError("The standalone ML Kit posture test did not display its result and sample controls")
+        for _ in range(5):
+            adb("shell", "input", "swipe", "540", "700", "540", "1500", "250")
         print("Standalone posture camera path passed")
     if version >= 23:
         press("نمونه‌گیری پنج موضع" if version >= 24 else "نمونه‌گیری چهار موضع")
