@@ -64,7 +64,7 @@ internal data class SessionView(
     val cameraHint: String = "", val cameraPreview: Bitmap? = null, val framed: Boolean = false,
     val visualPriority: Boolean = false, val canConfirmSitting: Boolean = false,
     val takbirAt: Long = 0, val spokenNotice: SpokenNotice? = null,
-    val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
+    val timeline: List<Pair<Long, Int>> = emptyList(), val feedbackId: String? = null, val placementHint: String = "", val callsQuiet: Boolean = false, val lines: List<SessionLogLine> = emptyList()
 )
 
 class PrayerSession : Service(), SensorEventListener {
@@ -171,6 +171,9 @@ class PrayerSession : Service(), SensorEventListener {
     private var tickFaults = 0
     private val belief = PostureBelief { paceSetting.percent }
     private var fusedStage = -1
+    private val rhythm = AudioRhythm()
+    private var beeper: MelodyPlayer? = null
+    private val timeline = ArrayList<Pair<Long, Int>>()
 
     private val tick = object : Runnable {
         override fun run() {
@@ -212,9 +215,6 @@ class PrayerSession : Service(), SensorEventListener {
             val faceUp = vector != null && tilt <= 48f && motion < .45f
             val monitoringAngle = placement.flatAndStill || faceUp
             cameraStill = floor && monitoringAngle && now - lastMotion < 1200
-            if (!cameraStill && state.value.cameraPreview != null) {
-                state.value = state.value.copy(cameraPreview = null)
-            }
             val aligned = heading?.takeIf { now - headingAt < 2500 }?.let { direction ->
                 qibla?.let { target -> QiblaGeometry.offset(direction, target) < 23 }
             } == true
@@ -234,7 +234,17 @@ class PrayerSession : Service(), SensorEventListener {
             logVisualDwell(sample.visual, elapsed)
             val fused = belief.step(elapsed, motion, sample.visual)
             if (fused.confidence >= .72f && fused.margin >= .35f && fused.sinceMs >= 500 && fused.stage != fusedStage) {
+                val firstStand = fusedStage < 0 && fused.stage == 0
                 fusedStage = fused.stage
+                timeline.add(now - fused.sinceMs to fused.stage)
+                if (timeline.size > 120) timeline.removeAt(0)
+                state.value = state.value.copy(timeline = timeline.toList())
+                if (!firstStand && now >= mutedUntil) beeper?.let {
+                    // بوق خودش از میکروفن شنیده نشود.
+                    mutedUntil = now + 520
+                    it.play(beepFor(fused.stage))
+                    log("بوق موضع · ${fused.name}", "info")
+                }
                 log("ترکیب شواهد · ${fused.name} · ${(fused.confidence * 100).toInt()}٪ (${fused.sources})" +
                     if (fused.stage != tracker.phase) " · موتور شمارش: ${stages[tracker.phase]}" else "", "phase")
             }
@@ -374,7 +384,11 @@ class PrayerSession : Service(), SensorEventListener {
         }
         startedAt = SystemClock.elapsedRealtime()
         belief.reset()
+        rhythm.reset()
+        timeline.clear()
         fusedStage = -1
+        beeper = if (session.prayer != "نافله" && session.mode != SessionMode.Shadow &&
+            getSharedPreferences("prayer", MODE_PRIVATE).getBoolean("pose-beep", true)) MelodyPlayer(this) else null
         traceId = System.currentTimeMillis().toString()
         val collect = canUseCamera && !session.wrist && session.mode != SessionMode.Shadow &&
             !LearningReview.pending(this)
@@ -481,6 +495,11 @@ class PrayerSession : Service(), SensorEventListener {
                     val now = SystemClock.elapsedRealtime()
                     closeVoice = FloorImage.nearVoice(acoustic)?.let { now to it }
                     acousticAt = now
+                    if (now >= mutedUntil) when (rhythm.observe(now - startedAt, acoustic.level, acoustic.noise)) {
+                        RhythmEvent.Tasbih -> { belief.tasbih(now - startedAt); log("الگوی ذکر سه‌گانه شنیده شد", "voice") }
+                        RhythmEvent.Impact -> belief.impact(now - startedAt)
+                        null -> Unit
+                    }
                     if (acoustic.peak > 0f && now >= mutedUntil) {
                         voiceHits++
                         lastPhrase = now
@@ -600,6 +619,12 @@ class PrayerSession : Service(), SensorEventListener {
         }, { cue, bitmap, luma ->
             handler.post {
                 if (request !== session) return@post
+                if (!cue.analysed) {
+                    vision = null
+                    val view = state.value
+                    state.value = view.copy(cameraHint = cue.reason, cameraPreview = bitmap ?: view.cameraPreview, framed = false)
+                    return@post
+                }
                 val cueElapsed = cue.copy(at = cue.at - startedAt, changedAt = cue.changedAt - startedAt)
                 learningRecording?.let { recording ->
                     val pose = cueElapsed.pose
@@ -636,7 +661,7 @@ class PrayerSession : Service(), SensorEventListener {
                     state.value = state.value.copy(cameraHint = label, cameraPreview = null)
                 }
             }
-        }, learned, ::freshCloseVoice).also { it.start() }
+        }, learned, ::freshCloseVoice, { proximity == true }).also { it.start() }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -976,6 +1001,8 @@ class PrayerSession : Service(), SensorEventListener {
     private fun shutdown(stopMelody: Boolean = true) {
         if (stopMelody) melody?.stop()
         melody = null
+        beeper?.stop()
+        beeper = null
         localTakbir = null
         callQuiet?.restore()
         callQuiet = null

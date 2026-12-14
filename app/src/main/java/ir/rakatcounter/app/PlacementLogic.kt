@@ -25,8 +25,11 @@ internal class PlacementLogic {
         flatAndStill = flat && motion < .12f
         if (!flatAndStill) stableAt = -1L
         else if (stableAt < 0) stableAt = at
-        if (at >= 3800L.atPace(percent) && stableAt >= 0 && at - stableAt >= 1650L.atPace(percent)) return true
-        if (at >= (if (camera) 9000L else 5600L).atPace(percent).coerceAtMost(if (camera) 9500L else 6200L)) return false
+        // با دوربین، سطح ثابت در کمتر از دو ثانیه شناخته می‌شود؛ بدون دوربین همان احتیاط پیشین.
+        val minAt = if (camera) 1300L else 3800L
+        val minStable = if (camera) 650L else 1650L
+        if (at >= minAt.atPace(percent) && stableAt >= 0 && at - stableAt >= minStable.atPace(percent)) return true
+        if (at >= (if (camera) 4200L else 5600L).atPace(percent).coerceAtMost(if (camera) 4600L else 6200L)) return false
         return null
     }
 }

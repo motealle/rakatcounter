@@ -31,6 +31,10 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
     private var lastWordAt = -100_000L
     private var lastVisionAt = -100_000L
     private var lastMotion = 0f
+    private var impactAt = -100_000L
+    private var tasbihAt = -100_000L
+    /** پایین‌ترین وضعیتی که تأیید قطعی شده؛ در همین چرخه به عقب برنمی‌گردیم. */
+    private var floorStage = 0
 
     private fun mean(stage: Int): Long = when (stage) {
         0 -> 9000L; 1 -> 5000L; 2 -> 2500L; 3 -> 5000L; 4 -> 3500L; 5 -> 5000L; else -> 9000L
@@ -40,6 +44,21 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
     fun reset() {
         belief.indices.forEach { belief[it] = if (it == 0) .70 else .05 }
         at = -1L; best = 0; bestSince = 0L; takbirAt = -100_000L; lastWordAt = -100_000L; lastVisionAt = -100_000L
+        impactAt = -100_000L; tasbihAt = -100_000L; floorStage = 0
+    }
+
+    /** ضربهٔ ناگهانیِ صدا (الله‌اکبر): گذار نزدیک است، ولی مقصد را نمی‌گوید. */
+    @Synchronized
+    fun impact(now: Long): PostureEstimate { impactAt = now; return estimate(now) }
+
+    /** سه‌گانهٔ ذکر: اکنون در رکوع یا سجده‌ایم (نه قیام و نه برخاستن). */
+    @Synchronized
+    fun tasbih(now: Long): PostureEstimate {
+        tasbihAt = now; lastWordAt = now
+        val boost = DoubleArray(n) { 1.0 }
+        mark(boost, setOf(1, 3, 5), 3.5)
+        multiply(boost)
+        return estimate(now)
     }
 
     /** گذر زمان؛ هر دور حلقهٔ جلسه یک بار با حرکت جاری و (اگر تازه بود) نشانهٔ دوربین صدا زده می‌شود. */
@@ -88,6 +107,7 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
         }
         rate *= when { motion > .55f -> 2.6; motion > .25f -> 1.5; motion < .10f -> .55; else -> 1.0 }
         if (now - takbirAt in 0..1600) rate *= 6.0
+        else if (now - impactAt in 0..1200) rate *= 3.0
         val hazard = 1.0 - exp(-rate * seconds)
         val next = DoubleArray(n)
         for (s in 0 until n) {
@@ -109,7 +129,19 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
         val weight = if (stable >= 420) 1.0 else .55
         val like = DoubleArray(n) { stage -> likelihood(pose, stage, confidence.toDouble()) }
         for (i in like.indices) like[i] = Math.pow(like[i], weight)
+        // حق وتو: سجدهٔ تأییدشده (پوشش کامل و پایدار) همه‌چیز جز سجده و رکوع‌ِ ناتمام را تقریباً حذف می‌کند.
+        // رکوعِ تأییدشده هم قیام و سجده و نشستن را کنار می‌گذارد. وتو به عقب برنمی‌گردد.
+        if (pose == CameraPose.Sajda && confidence >= .85f && stable >= 700) {
+            for (i in intArrayOf(0, 1, 2, 4, tashahhud)) like[i] *= .03
+            floorStage = maxOf(floorStage, if (best >= 4) 5 else 3)
+        } else if (pose == CameraPose.Bow && confidence >= .85f && stable >= 1200) {
+            for (i in intArrayOf(0, 3, 4, 5, tashahhud)) like[i] *= .1
+            floorStage = maxOf(floorStage, 1)
+        }
         multiply(like)
+        // بازگشت به عقب ممنوع: وضعیت‌های پیش از کفِ تأییدشده در همین چرخه تقریباً حذف می‌شوند.
+        for (i in (if (floorStage >= 5) 1 else 0) until floorStage) belief[i] *= .05
+        normalize()
     }
 
     private fun likelihood(pose: CameraPose, stage: Int, c: Double): Double {
@@ -146,11 +178,13 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
         var top = 0
         for (i in 1 until shown.size) if (shown[i] > shown[top]) top = i
         if (top != best) { best = top; bestSince = now }
+        if (top == 0 && shown[0] > .6) floorStage = 0
         var second = if (top == 0) 1 else 0
         for (i in shown.indices) if (i != top && shown[i] > shown[second]) second = i
         val sources = buildList {
             if (now - lastVisionAt in 0..2000) add("تصویر")
-            if (now - lastWordAt in 0..4000) add("صدا")
+            if (now - lastWordAt in 0..4000) add(if (now - tasbihAt in 0..4000) "ذکر سه‌گانه" else "صدا")
+            if (now - impactAt in 0..1500) add("ضربهٔ صدا")
             if (lastMotion > .25f) add("حرکت")
             add("زمان")
         }.joinToString("+")

@@ -220,6 +220,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var visualPriority by mutableStateOf(false)
     private var canConfirmSitting by mutableStateOf(false)
     private var cameraPreview by mutableStateOf<android.graphics.Bitmap?>(null)
+    private var poseTimeline by mutableStateOf<List<Pair<Long, Int>>>(emptyList())
+    private var poseBeep by mutableStateOf(true)
     private val wearable by lazy { isWearable() }
     private var retryCameraStart = false
     private var testCameraPending = false
@@ -305,7 +307,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         floor = preferences.getBoolean("lab-floor", false)
         autoPlacement = preferences.getBoolean("lab-auto-placement", true)
         cameraEnabled = !wearable && hasPrayerCamera() && preferences.getBoolean("visual-enabled", true)
-        previewEnabled = preferences.getBoolean("visual-preview", false)
+        previewEnabled = preferences.getBoolean("visual-preview-v2", true)
         quietCalls = preferences.getBoolean("quiet-calls", false)
         quietGranted = CallQuiet(this).granted
         useVoice = preferences.getBoolean("lab-voice", true)
@@ -321,6 +323,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         offset = preferences.getInt("time-offset", 0).coerceIn(-30, 30)
         refreshClips()
         beepEnabled = preferences.getBoolean("melody-enabled", true)
+        poseBeep = preferences.getBoolean("pose-beep", true)
         sessionTakbir = preferences.getBoolean("session-takbir", true)
         takbirOnTiming = preferences.getBoolean("takbir-timed", true)
         autoFeedback = preferences.getBoolean("feedback-auto", false)
@@ -361,6 +364,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         visualPriority = session.visualPriority
                         canConfirmSitting = session.canConfirmSitting
                         cameraPreview = session.cameraPreview
+                        poseTimeline = session.timeline
                         callsQuiet = session.callsQuiet
                         active = session.active
                         if (session.active || active) prayer = session.prayer
@@ -1159,6 +1163,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                     FramedCamera(cameraPreview, Modifier.size(72.dp))
                 }
+                PoseTimeline(poseTimeline)
                 val poses = trace?.guesses.orEmpty()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     val onSecondSajda = stage == 5 && !position.startsWith("تشهد")
@@ -1340,6 +1345,31 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Size(size.width * .30f, size.height * .26f))
                     drawOval(glow.copy(alpha = .68f), Offset(size.width * .30f, size.height * .19f),
                         Size(size.width * .40f, size.height * .66f), style = Stroke(1.6.dp.toPx()))
+                }
+            }
+        }
+    }
+
+    /** نوار زمانیِ نشانک‌دار: رنگ هر قطعه موضع احرازشده است و پایان نوار همین لحظه. */
+    @Composable
+    private fun PoseTimeline(marks: List<Pair<Long, Int>>) {
+        if (marks.isEmpty()) return
+        var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(marks.size) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } }
+        val colors = listOf(Mint, Amber, Blue, Purple, Orange, Purple)
+        val names = listOf("قیام", "رکوع", "برخاستن", "سجده", "نشستن", "سجده")
+        val windowMs = 180_000L
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Label("خط زمان موضع · ${names[marks.last().second]}", Cream, 12, true)
+            Canvas(Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(8.dp)).background(Ink)) {
+                val start = maxOf(marks.first().first, now - windowMs)
+                val span = (now - start).coerceAtLeast(1L).toFloat()
+                marks.forEachIndexed { i, (at, stage) ->
+                    val end = if (i + 1 < marks.size) marks[i + 1].first else now
+                    if (end <= start) return@forEachIndexed
+                    val x0 = ((maxOf(at, start) - start) / span) * size.width
+                    val x1 = ((end - start) / span) * size.width
+                    drawRect(colors[stage.coerceIn(0, 5)], Offset(x0, 0f), Size((x1 - x0 - 1.5f).coerceAtLeast(1f), size.height))
                 }
             }
         }
@@ -1892,6 +1922,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 Label("لرزش کوتاه برای حرکت‌های تشخیص‌داده‌شده", Cream, 13)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Switch(checked = poseBeep, onCheckedChange = {
+                    poseBeep = it
+                    preferences.edit().putBoolean("pose-beep", it).apply()
+                })
+                Label("بوق کوتاه پس از احراز هر موضع (قیام، رکوع، سجده، نشستن)", Cream, 13)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Switch(checked = beepEnabled, onCheckedChange = {
                     beepEnabled = it
                     preferences.edit().putBoolean("melody-enabled", it).apply()
@@ -1938,7 +1975,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = previewEnabled, enabled = cameraEnabled, onCheckedChange = {
                     previewEnabled = it
-                    preferences.edit().putBoolean("visual-preview", it).apply()
+                    preferences.edit().putBoolean("visual-preview-v2", it).apply()
                 })
                 Label("نمایش تصویر حین نماز", Muted, 13)
             }

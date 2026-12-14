@@ -25,7 +25,8 @@ internal class PixelCamera(
     private val onFrame: (VisualCue, Bitmap?, ByteArray) -> Unit,
     private val onStatus: (String) -> Unit,
     private val learned: LearnedFloorModel? = null,
-    private val nearVoice: () -> Float? = { null }
+    private val nearVoice: () -> Float? = { null },
+    private val proximityNear: () -> Boolean = { false }
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("prayer-pixels").apply { start() }
@@ -43,7 +44,7 @@ internal class PixelCamera(
     @Volatile private var evidence: VisualEvidence? = null
 
     fun refreshPatterns() {
-        worker.post { if (!closed.get()) evidence = VisualEvidence(PoseSamples(context).matcher(), learned).also { it.exposureLocked = locked } }
+        worker.post { if (!closed.get()) evidence = VisualEvidence(PoseSamples(context).matcher(), learned, proximityNear).also { it.exposureLocked = locked } }
     }
     @SuppressLint("MissingPermission")
     fun start() {
@@ -139,7 +140,7 @@ internal class PixelCamera(
             if (closed.get()) return
             try {
                 val now = SystemClock.elapsedRealtime()
-                val allowed = isStillFacingUp()
+                val allowed = preview || isStillFacingUp()
                 if (allowed && !repeating) {
                     capture?.let { stream?.setRepeatingRequest(it, null, worker) }
                     repeating = true
@@ -175,8 +176,15 @@ internal class PixelCamera(
         try {
             input.acquireLatestImage()?.use { image ->
                 val now = SystemClock.elapsedRealtime()
-                if (now < nextAt || !isStillFacingUp()) return
+                if (now < nextAt) return
                 nextAt = now + interval
+                val analysing = isStillFacingUp()
+                if (!analysing) {
+                    // پیش‌نمایش حتی وقتی گوشی هنوز ثابت نشده زنده می‌ماند؛ فقط تحلیل موضع منتظر می‌ماند.
+                    if (preview) onFrame(VisualCue(now, 0f, 0f, false, reason = "گوشی هنوز روی سطح ثابت نیست", analysed = false),
+                        previewFrame(image), ByteArray(0))
+                    return
+                }
                 val plane = image.planes[0]
                 val w = CameraReplay.width
                 val h = CameraReplay.height
@@ -203,7 +211,7 @@ internal class PixelCamera(
                     pixels[y * w + x] = plane.buffer.get(offset + row * plane.rowStride + column * plane.pixelStride)
                 }
                 val bitmap = if (preview) previewFrame(image) else null
-                val detector = evidence ?: VisualEvidence(PoseSamples(context).matcher(), learned).also { evidence = it }
+                val detector = evidence ?: VisualEvidence(PoseSamples(context).matcher(), learned, proximityNear).also { evidence = it }
                 detector.exposureLocked = locked
                 onFrame(detector.observe(now, pixels, w, h, nearVoice()), bitmap, pixels)
             }

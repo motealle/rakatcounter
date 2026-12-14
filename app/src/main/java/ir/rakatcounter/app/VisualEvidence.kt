@@ -28,10 +28,17 @@ internal data class VisualCue(
     /** بلندای ردیف‌های پیوستهٔ تاریک از لبهٔ پایین قاب (۰ تا ۱). */
     val extent: Float = 0f,
     /** علت خالی‌ماندن موضع، برای نمایش به کاربر. */
-    val reason: String = ""
+    val reason: String = "",
+    /** false: فقط پیش‌نمایش است و فریم تحلیل نشده (گوشی هنوز ثابت نیست). */
+    val analysed: Boolean = true,
+    /** سهم پوشش در لبهٔ پایین قاب و در مرکز (برای قیام: هر دو کم). */
+    val bottomCover: Float = 0f, val centerCover: Float = 0f,
+    /** «تیزی» مرکزی: ستون‌های وسط بسیار بلندتر از کناره‌ها (دست‌های قنوت به‌سوی دوربین). */
+    val tip: Float = 0f
 ) {
     fun sees(target: CameraPose, threshold: Float = .80f) =
-        usable && pose == target && confidence >= threshold && stableFor >= 420
+        usable && (pose == target || target == CameraPose.Stand && pose == CameraPose.Qunut) &&
+            confidence >= threshold && stableFor >= 420
 
     fun supports(stage: Int): Boolean = motion >= .17f && sees(CameraPose.fromStage(stage), .72f)
 }
@@ -49,7 +56,7 @@ internal data class VisualCue(
  * نمونهٔ راهنما یا آموخته‌شده اگر باشد برتری دارد و این مسیر پشتوانهٔ آن (و تنها مسیر در حالت بدون نمونه) است.
  */
 internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(emptyList()),
-    private val learned: LearnedFloorModel? = null) {
+    private val learned: LearnedFloorModel? = null, private val proximityNear: () -> Boolean = { false }) {
     companion object {
         const val gridW = 30
         const val gridH = 22
@@ -75,6 +82,10 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
     private var strongSince = 0L
     private var rescalePending = false
     private var prevMean = -1f
+    private var uncoverSince = -1L
+    private var bowSince = -1L
+    private var tipSince = -1L
+    private var bowSeen = false
 
     /** دوربین هنگام قفل‌بودن نوردهی true می‌گذارد؛ فقط برای گزارش. */
     @Volatile var exposureLocked = false
@@ -138,13 +149,32 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
         var run = 0
         while (run < gridH && rows[gridH - 1 - run] >= .30f) run++
         val extent = run / gridH.toFloat()
+        // ویژگی‌های ماسک: لبهٔ پایین، مرکز، و «تیزی» مرکزی (دست‌های قنوت از وسط قاب به‌سوی دوربین).
+        var bottomDark = 0; var centerDark = 0; var centerN = 0
+        for (y in 0 until gridH) for (x in 0 until gridW) {
+            if (!dark[y * gridW + x]) continue
+            if (y >= gridH - 3) bottomDark++
+            if (x in 9..20) centerDark++
+        }
+        for (x in 9..20) centerN += gridH
+        val bottomCover = bottomDark.toFloat() / (3 * gridW)
+        val centerCover = centerDark.toFloat() / centerN
+        fun colExtent(x: Int): Float { var r = 0; while (r < gridH && dark[(gridH - 1 - r) * gridW + x]) r++; return r / gridH.toFloat() }
+        val centerExt = (11..18).map(::colExtent).average().toFloat()
+        val sideExt = ((0..7) + (22..29)).map(::colExtent).average().toFloat()
+        val tip = (centerExt - sideExt).coerceAtLeast(0f)
         val motion = prevBins?.let { previous -> bins.indices.map { kotlin.math.abs(bins[it] - previous[it]) }.average().toFloat() } ?: 0f
         prevBins = bins
         val brightness = if (prevMean >= 0) (meanG - prevMean) / 255f else 0f
         prevMean = meanG
 
         val roomBright = meanB >= 55f
-        val coverNow = roomBright && cover >= (if (covered) .38f else .56f) && lumaRatio <= (if (covered) .72f else .58f)
+        val near = proximityNear()
+        val rawCover = roomBright && cover >= (if (covered) .38f else if (near) .44f else .56f) &&
+            lumaRatio <= (if (covered) .72f else if (near) .66f else .58f)
+        // حق وتوی سجده: پس از پوشش کامل، تا ۴۰۰ میلی‌ثانیه رهاشدنِ پیوسته، قاب «پوشیده» می‌ماند.
+        if (rawCover) uncoverSince = -1L else if (covered && uncoverSince < 0) uncoverSince = at
+        val coverNow = rawCover || covered && uncoverSince >= 0 && at - uncoverSince < 400
         if (coverNow && !covered) coverSince = at
         if (!coverNow) coverSince = -1L
         covered = coverNow
@@ -162,7 +192,7 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
             motion > .18f -> reason = "حرکت در قاب"
             covered -> { confidence = .70f + .22f * (coverDwell / 4000f).coerceAtMost(1f); zero = CameraPose.Sajda }
             else -> {
-                val guess = zeroSample(cover, extent)
+                val guess = zeroSample(at, cover, extent, bottomCover, centerCover, tip)
                 zero = guess.first
                 confidence = guess.second
             }
@@ -194,6 +224,7 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
         if (held != null && stable >= 700) {
             // «نشستن» جای سجده را نمی‌گیرد؛ پس تا قیام یا رکوعی نیاید، هنوز پس از سجده‌ایم.
             if (held != CameraPose.Sit && lastStrong != held) { lastStrong = held; strongSince = at }
+            if (held == CameraPose.Bow) bowSeen = true else if (held == CameraPose.Sajda) bowSeen = false
             if (held == CameraPose.Stand && motion <= .06f && !covered) learnStand(at, cover, extent) else calmSince = -1L
         }
         val shown = held
@@ -206,22 +237,34 @@ internal class VisualEvidence(private val patterns: ImagePattern = ImagePattern(
                 shown == matched && matched != null && patterns.calibrated -> "نمونهٔ راهنما"
                 shown == matched && matched != null -> "تطبیق نمونهٔ تصویری"
                 covered -> "قاب تاریک · سایهٔ بدن"
+                shown == CameraPose.Qunut -> "تیزی مرکزی · دست‌ها به‌سوی دوربین"
                 else -> "پوشش قاب و جای بدن"
-            }, cover, lumaRatio, extent, reason)
+            }, cover, lumaRatio, extent, reason, true, bottomCover, centerCover, tip)
     }
 
-    private fun zeroSample(cover: Float, extent: Float): Pair<CameraPose?, Float> {
+    private fun zeroSample(at: Long, cover: Float, extent: Float, bottom: Float, center: Float, tip: Float): Pair<CameraPose?, Float> {
         val s = stand
         val bowLow = if (s != null) s.cover + .11f else .26f
         val grown = cover >= bowLow || s != null && extent >= s.extent + .20f
-        if (grown && extent >= .25f && cover < .62f) {
-            val c = .56f + .30f * ((cover - bowLow) / .2f).coerceIn(0f, 1f)
-            return CameraPose.Bow to c
-        }
         val afterSajda = lastStrong == CameraPose.Sajda
+        // رکوع: حجم ماسک میانی که بالا آمده و می‌ماند. پس از سجده رکوع ممکن نیست (قفل ترتیب)؛ آن حالت برخاستن است.
+        if (grown && extent >= .25f && cover < .62f && !afterSajda) {
+            if (bowSince < 0) bowSince = at
+            val dwell = ((at - bowSince) / 2500f).coerceIn(0f, 1f)
+            val c = .54f + .26f * ((cover - bowLow) / .2f).coerceIn(0f, 1f) + .12f * dwell
+            return CameraPose.Bow to c.coerceAtMost(.93f)
+        }
+        bowSince = -1L
         val lower = if (s != null) cover <= s.cover * .62f && extent <= s.extent + .02f else cover < .14f && extent < .20f
-        return if (afterSajda && lower) CameraPose.Sit to .62f
-        else CameraPose.Stand to if (s != null && kotlin.math.abs(cover - s.cover) < .08f) .74f else .58f
+        if (afterSajda && lower) { tipSince = -1L; return CameraPose.Sit to .62f }
+        // قیام: لبهٔ پایین و مرکز کم‌پوشش. قنوت: همان قیام، پس از رکوع، با تیزی مرکزیِ پایدار.
+        val standLike = bottom <= .35f && center <= .30f
+        if (standLike && tip >= .30f && bowSeen) {
+            if (tipSince < 0) tipSince = at
+            if (at - tipSince >= 1200) return CameraPose.Qunut to .70f
+        } else tipSince = -1L
+        val base = if (s != null && kotlin.math.abs(cover - s.cover) < .08f) .76f else .58f
+        return CameraPose.Stand to if (standLike) base + .04f else base
     }
 
     private fun learnStand(at: Long, cover: Float, extent: Float) {
