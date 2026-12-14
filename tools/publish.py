@@ -211,6 +211,7 @@ try:
         replace(ftp, "sahel.woff2", snapshot["sahel.woff2"])
         replace(ftp, "index.html", app_page(f"t/{version}/", "t/", "rakatcounter.css", "./",
             '<a href="ftp-test.html">صفحهٔ تست FTP</a>'))
+        replace(ftp, "RakatCounter.apk", snapshot[apk])
         if int(version) >= 10:
             manifest = json.dumps({"snapshot": version, "versionName": version_name,
                 "versionCode": int(version) + 1, "sha256": digest}).encode()

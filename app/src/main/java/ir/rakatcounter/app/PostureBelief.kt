@@ -1,0 +1,147 @@
+package ir.rakatcounter.app
+
+import kotlin.math.exp
+
+/** برآورد لحظه‌ای موضع نمازگزار؛ خروجی برای رابط و (در آینده) مکبّر بلوتوثی. */
+internal data class PostureEstimate(
+    val stage: Int, val confidence: Float, val runnerUp: Int, val runnerUpConfidence: Float,
+    val sinceMs: Long, val sources: String
+) {
+    val name get() = stages[stage]
+    val pose get() = CameraPose.fromStage(stage)
+    /** مرز دو گزینهٔ برتر؛ هرچه بزرگ‌تر، تشخیص مطمئن‌تر. */
+    val margin get() = confidence - runnerUpConfidence
+}
+
+/**
+ * فیلتر پیش‌رو روی شش وضعیت چرخهٔ هر رکعت (همان `stages`).
+ * هر منبع شاهد، فقط احتمال وضعیت‌ها را تغییر می‌دهد: تصویر دوربین و واژه‌های شنیده‌شده «شاهد مستقیم»اند،
+ * حرکت گوشی و واژهٔ تکبیر نرخ «گذار» را بالا می‌برند، و مدت ماندن در وضعیت پیشین زمانی (دیرکرد) می‌دهد.
+ * به‌خاطر جداسازی از `Fusion`، این لایه تصمیم شمارش را عوض نمی‌کند و فقط برآورد موازی و قابل مقایسه می‌دهد.
+ */
+internal class PostureBelief(private val speed: () -> Int = { 100 }) {
+    private val n = stages.size
+    private val belief = DoubleArray(n) { if (it == 0) .70 else .06 }
+    private var at = -1L
+    private var best = 0
+    private var bestSince = 0L
+    private var takbirAt = -100_000L
+    private var lastWordAt = -100_000L
+    private var lastVisionAt = -100_000L
+    private var lastMotion = 0f
+
+    private fun mean(stage: Int): Long = when (stage) {
+        0 -> 9000L; 1 -> 5000L; 2 -> 2500L; 3 -> 5000L; 4 -> 3500L; else -> 5000L
+    }.atPace(speed())
+
+    @Synchronized
+    fun reset() {
+        belief.indices.forEach { belief[it] = if (it == 0) .70 else .06 }
+        at = -1L; best = 0; bestSince = 0L; takbirAt = -100_000L; lastWordAt = -100_000L; lastVisionAt = -100_000L
+    }
+
+    /** گذر زمان؛ هر دور حلقهٔ جلسه یک بار با حرکت جاری و (اگر تازه بود) نشانهٔ دوربین صدا زده می‌شود. */
+    @Synchronized
+    fun step(now: Long, motion: Float, cue: VisualCue?): PostureEstimate {
+        val dt = if (at < 0) 0L else (now - at).coerceIn(0L, 600L)
+        at = now
+        lastMotion = motion
+        if (dt > 0) predict(now, dt / 1000.0, motion)
+        if (cue != null && cue.usable && cue.pose != null && now - cue.at in 0..600 && cue.at != lastVisionAt) {
+            lastVisionAt = cue.at
+            applyVision(cue.pose, cue.confidence.coerceIn(.3f, .95f), cue.stableFor)
+        }
+        return estimate(now)
+    }
+
+    @Synchronized
+    fun word(now: Long, word: PrayerWord): PostureEstimate {
+        lastWordAt = now
+        val boost = DoubleArray(n) { 1.0 }
+        when (word) {
+            PrayerWord.Takbir -> takbirAt = now
+            PrayerWord.Bow -> mark(boost, setOf(1), 4.0)
+            PrayerWord.Rise -> mark(boost, setOf(2), 5.0)
+            PrayerWord.Prostration -> mark(boost, setOf(3, 5), 4.0)
+            PrayerWord.Rising -> mark(boost, setOf(0), 3.0)
+            PrayerWord.Recitation -> mark(boost, setOf(0), 2.0)
+            PrayerWord.Qunut, PrayerWord.Salawat -> mark(boost, setOf(0, 2), 1.8)
+            else -> Unit
+        }
+        multiply(boost)
+        return estimate(now)
+    }
+
+    private fun mark(boost: DoubleArray, stages: Set<Int>, factor: Double) {
+        for (i in boost.indices) boost[i] = if (i in stages) factor else .75
+    }
+
+    private fun predict(now: Long, seconds: Double, motion: Float) {
+        val dwell = (now - bestSince).coerceAtLeast(0L).toDouble() / mean(best).coerceAtLeast(1L)
+        var rate = when {
+            dwell < .4 -> .04
+            dwell < .8 -> .35
+            dwell < 1.3 -> .9
+            else -> 1.5
+        }
+        rate *= when { motion > .55f -> 2.6; motion > .25f -> 1.5; motion < .10f -> .55; else -> 1.0 }
+        if (now - takbirAt in 0..1600) rate *= 6.0
+        val hazard = 1.0 - exp(-rate * seconds)
+        val next = DoubleArray(n)
+        for (s in 0 until n) {
+            next[s] += belief[s] * (1.0 - hazard)
+            next[(s + 1) % n] += belief[s] * hazard
+        }
+        next.copyInto(belief)
+        normalize()
+    }
+
+    private fun applyVision(pose: CameraPose, confidence: Float, stable: Long) {
+        // اگر تصویر پایدار نیست، فقط نیمی از وزن را بدهیم تا لرزش قاب برآورد را نپراند.
+        val weight = if (stable >= 420) 1.0 else .55
+        val like = DoubleArray(n) { stage -> likelihood(pose, stage, confidence.toDouble()) }
+        for (i in like.indices) like[i] = Math.pow(like[i], weight)
+        multiply(like)
+    }
+
+    private fun likelihood(pose: CameraPose, stage: Int, c: Double): Double {
+        val expected = CameraPose.fromStage(stage)
+        val match = 0.10 + 0.88 * c
+        val miss = (1.0 - c) * .35 + .04
+        return when {
+            pose == expected -> match
+            // قنوت و دست‌های بالا هر دو «ایستاده»اند و فقط با قیام‌های چرخه هم‌خوانی دارند.
+            (pose == CameraPose.Qunut || pose == CameraPose.Takbir) && expected == CameraPose.Stand -> match * .8
+            // سجده و نشستن از بالا شبیه‌اند؛ اشتباه میان آن دو محتمل‌تر از اشتباه با قیام است.
+            pose == CameraPose.Sajda && expected == CameraPose.Sit || pose == CameraPose.Sit && expected == CameraPose.Sajda -> miss * 1.8
+            else -> miss
+        }
+    }
+
+    private fun multiply(factor: DoubleArray) {
+        for (i in belief.indices) belief[i] *= factor[i]
+        normalize()
+    }
+
+    private fun normalize() {
+        var sum = 0.0
+        for (i in belief.indices) { belief[i] = belief[i].coerceAtLeast(1e-4); sum += belief[i] }
+        for (i in belief.indices) belief[i] /= sum
+    }
+
+    private fun estimate(now: Long): PostureEstimate {
+        var top = 0
+        for (i in 1 until n) if (belief[i] > belief[top]) top = i
+        if (top != best) { best = top; bestSince = now }
+        var second = if (top == 0) 1 else 0
+        for (i in 0 until n) if (i != top && belief[i] > belief[second]) second = i
+        val sources = buildList {
+            if (now - lastVisionAt in 0..2000) add("تصویر")
+            if (now - lastWordAt in 0..4000) add("صدا")
+            if (lastMotion > .25f) add("حرکت")
+            add("زمان")
+        }.joinToString("+")
+        return PostureEstimate(top, belief[top].toFloat(), second, belief[second].toFloat(),
+            (now - bestSince).coerceAtLeast(0L), sources)
+    }
+}

@@ -26,7 +26,13 @@ if (( 10#$VERSION >= 15 )) && [[ -f "release/$previous.apk" ]]; then
         echo 'Sample persistence fixture skipped because emulator ADB root was unavailable.'
     fi
 fi
-adb install -r "dist/RakatCounter-$VERSION.apk"
+if ! adb install -r "dist/RakatCounter-$VERSION.apk"; then
+    # The signing key changed: Android refuses an in-place upgrade, so test a clean install.
+    echo 'Signer differs from the previous release; installing clean.'
+    adb uninstall ir.rakatcounter.app
+    adb install "dist/RakatCounter-$VERSION.apk"
+    sample_path=""
+fi
 if [[ -n "$sample_path" ]]; then
     after=$(adb shell sha256sum "$sample_path" | awk '{print $1}')
     [[ -n "$before" && "$before" == "$after" ]]

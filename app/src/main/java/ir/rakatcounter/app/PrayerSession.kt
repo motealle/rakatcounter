@@ -169,6 +169,8 @@ class PrayerSession : Service(), SensorEventListener {
         if (live) frames.takeLast(360) else frames.toList(), (guesses + visualPhases).sortedBy { it.elapsed }, target = request?.target ?: 4)
 
     private var tickFaults = 0
+    private val belief = PostureBelief { paceSetting.percent }
+    private var fusedStage = -1
 
     private val tick = object : Runnable {
         override fun run() {
@@ -229,6 +231,12 @@ class PrayerSession : Service(), SensorEventListener {
             val sample = Evidence(elapsed, motion, tilt, a.level, a.voice, a.noise, proximity, lowLight,
                 vision?.takeIf { cameraStill && elapsed - it.at in 0..500 })
             logVisualDwell(sample.visual, elapsed)
+            val fused = belief.step(elapsed, motion, sample.visual)
+            if (fused.confidence >= .72f && fused.margin >= .35f && fused.sinceMs >= 500 && fused.stage != fusedStage) {
+                fusedStage = fused.stage
+                log("ترکیب شواهد · ${fused.name} · ${(fused.confidence * 100).toInt()}٪ (${fused.sources})" +
+                    if (fused.stage != tracker.phase) " · موتور شمارش: ${stages[tracker.phase]}" else "", "phase")
+            }
             val old = state.value
             val reading = tracker.measuredPartAt(elapsed)
             val clock = tracker.clock(elapsed)?.absolute(startedAt) ?: closingClock
@@ -364,6 +372,8 @@ class PrayerSession : Service(), SensorEventListener {
                 System.currentTimeMillis()).declination
         }
         startedAt = SystemClock.elapsedRealtime()
+        belief.reset()
+        fusedStage = -1
         traceId = System.currentTimeMillis().toString()
         val collect = canUseCamera && !session.wrist && session.mode != SessionMode.Shadow &&
             !LearningReview.pending(this)
@@ -508,6 +518,7 @@ class PrayerSession : Service(), SensorEventListener {
             finish(true, "پایان نماز · الگوی سلام")
             return
         }
+        belief.word(heard.end, word)
         engine?.speech(heard.start, heard.end, word, source)
     }
 

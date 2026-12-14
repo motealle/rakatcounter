@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['release/*.apk', 'release/*.signature.json', 'release/*/*.b64', 'tools/emulator-check.sh']
+    paths: ['release/version.txt', 'release/*.apk', 'release/*.signature.json', 'release/*/*.b64', 'tools/emulator-check.sh']
 permissions:
   contents: write
   actions: read
@@ -16,6 +16,36 @@ jobs:
     timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build from source and sign with the shared release key
+        env:
+          SIGNING_KEY: ${{ secrets.RC_SIGNING_KEY_PK8_B64 }}
+          SIGNING_CERT_SHA256: ${{ secrets.RC_SIGNING_CERT_SHA256 }}
+        run: |
+          read -r version _ < release/version.txt
+          if [[ -f "release/$version.apk" || -f "release/$version.signature.json" ]]; then
+            echo "Legacy signed release for $version is already in the repository."
+            exit 0
+          fi
+          [[ -n "$SIGNING_KEY" ]] || { echo 'RC_SIGNING_KEY_PK8_B64 is not configured'; exit 1; }
+          actual=$(openssl x509 -in site/signing-certificate.pem -outform DER | sha256sum | cut -d' ' -f1)
+          [[ "$actual" == "$SIGNING_CERT_SHA256" ]] || { echo 'site/signing-certificate.pem does not match the signing secret'; exit 1; }
+          gradle :app:assembleRelease --console=plain
+          tools_dir="$ANDROID_HOME/build-tools/35.0.0"
+          [[ -x "$tools_dir/apksigner" ]] || sdkmanager 'build-tools;35.0.0'
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 --decode > "$key"
+          "$tools_dir/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk /tmp/aligned.apk
+          "$tools_dir/apksigner" sign --key "$key" --cert site/signing-certificate.pem \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+            --out "release/$version.apk" /tmp/aligned.apk
       - name: Reconstruct signed APK from the CI build
         env:
           GH_TOKEN: ${{ github.token }}
