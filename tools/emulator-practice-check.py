@@ -176,8 +176,7 @@ if version >= 5:
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")
     press("شمارش")
-    if version >= 18 and lookup("پایان نماز") is None:
-        adb("shell", "input", "swipe", "540", "1470", "540", "1120", "380")
+    lookup_scrolling("پایان نماز", 6)
     press("پایان نماز")
     print("Live session correction and timeline passed")
 
@@ -212,6 +211,7 @@ if version >= 5:
             during = adb("shell", "settings", "get", "global", "zen_mode").strip()
             if during != "1":
                 raise RuntimeError(f"Expected priority mode during the session, got {during}")
+            lookup_scrolling("پایان نماز", 6)
             press("پایان نماز")
             after = None
             for _ in range(15):
