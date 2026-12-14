@@ -22,8 +22,10 @@ def lookup_scrolling(text, swipes=4, start=1530):
         node = lookup(text)
         if node is not None:
             return node
-        adb("shell", "input", "swipe", "540", str(start), "540", "500", "350")
-        time.sleep(0.5)
+        adb("shell", "input", "swipe", "540", str(start), "540", "500", "600")
+        time.sleep(0.8)
+        texts = [n.get("text", "") for n in read_screen().iter("node") if n.get("text")]
+        print(f"scroll-search {text!r}: first={texts[:1]} last={texts[-6:-4]}", flush=True)
     return None
 
 def press(text):
