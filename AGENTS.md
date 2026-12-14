@@ -1,0 +1,8 @@
+# قواعد کار روی رکعت‌شمار
+
+- برنامه اندروید (Kotlin + Compose) است؛ کد در `app/src/main/java/ir/rakatcounter/app/`. معماری در `doc/technology.md`.
+- سایت و بازبینی: `site/`؛ نشانی انتشار https://rc.motealle.ir/ (به‌روزرسانی: `/update.json`، نسخه‌ها: `/t/NN/`).
+- انتشار فقط با `release/version.txt` و APK امضاشده `release/NN.apk` (گردش‌کار `release.yml`). نسخه‌ی منتشرشده را تغییر نده؛ نسخه‌ی تازه = شماره‌ی بعدی. کلید امضا و secretها را در repo نگذار.
+- `site/darskhoon/` پروژه‌ی دیگری است که به‌صورت تاریخی در همین repo منتشر می‌شود؛ بدون درخواست صریح دست نزن.
+- ساخت محلی: JDK 17 + Gradle 8.9 + Android SDK 35 (`gradle :app:assembleRelease`). تست خودکار واحد هنوز نیست.
+- تغییر دیدنی = نسخه‌ی تازه + به‌روزرسانی README/`doc/` مرتبط.
