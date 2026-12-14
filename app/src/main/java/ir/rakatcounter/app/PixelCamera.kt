@@ -40,10 +40,10 @@ internal class PixelCamera(
     private var orientation = 0
     private val interval = 125L
     companion object { const val unavailable = "قرینهٔ تصویر در دسترس نیست." }
-    private var evidence: VisualEvidence? = null
+    @Volatile private var evidence: VisualEvidence? = null
 
     fun refreshPatterns() {
-        worker.post { if (!closed.get()) evidence = VisualEvidence(PoseSamples(context).matcher(), learned) }
+        worker.post { if (!closed.get()) evidence = VisualEvidence(PoseSamples(context).matcher(), learned).also { it.exposureLocked = locked } }
     }
     @SuppressLint("MissingPermission")
     fun start() {
@@ -69,7 +69,8 @@ internal class PixelCamera(
                         if (closed.get()) { device.close(); thread.quitSafely(); return }
                         camera = device
                         val ranges = lens.second[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty()
-                        connect(device, input, ranges.filter { it.upper >= 8 }.minByOrNull { it.upper })
+                        connect(device, input, ranges.filter { it.upper >= 8 }.minByOrNull { it.upper },
+                            lens.second[CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE] == true)
                     }
                     override fun onDisconnected(device: CameraDevice) {
                         opening = false; device.close()
@@ -84,26 +85,48 @@ internal class PixelCamera(
         }
     }
 
+    private var fpsRange: android.util.Range<Int>? = null
+    private var lockAvailable = false
+    private var locked = false
+    private var settleAt = 0L
+    private var relockAt = 0L
+    private var lockedAt = 0L
+    private var repeating = false
+
+    /**
+     * جلسه نیز مثل پیش‌نمایش درخواست «تکرارشونده» می‌گیرد. با `capture()` تک‌فریم، نوردهی و تراز سفیدِ خودکار
+     * هرگز جا نمی‌افتند و قاب تاریک یا نامعتبر می‌ماند. پس از جاافتادن نوردهی، قفل می‌شود تا سایهٔ بدن
+     * (نه تنظیم خودکار دیافراگم) روشنی قاب را تعیین کند.
+     */
+    private fun request(device: CameraDevice, surface: android.view.Surface, lock: Boolean): CaptureRequest =
+        device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            addTarget(surface)
+            fpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            if (lock && lockAvailable) set(CaptureRequest.CONTROL_AE_LOCK, true)
+        }.build()
+
+    private fun applyRequest(lock: Boolean) {
+        val device = camera ?: return
+        val session = stream ?: return
+        val built = request(device, requireNotNull(reader).surface, lock)
+        capture = built
+        locked = lock && lockAvailable
+        evidence?.exposureLocked = locked
+        if (repeating) session.setRepeatingRequest(built, null, worker)
+    }
+
     @Suppress("DEPRECATION")
-    private fun connect(device: CameraDevice, input: ImageReader, fps: android.util.Range<Int>?) {
+    private fun connect(device: CameraDevice, input: ImageReader, fps: android.util.Range<Int>?, lockable: Boolean) {
         try {
-            val surface = input.surface
-            val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(surface)
-                if (preview && fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
-            }.build()
-            capture = request
-            device.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+            fpsRange = fps
+            lockAvailable = lockable
+            capture = request(device, input.surface, false)
+            device.createCaptureSession(listOf(input.surface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
                     if (closed.get()) { session.close(); return }
                     stream = session
+                    settleAt = SystemClock.elapsedRealtime() + 1800
                     onStatus(if (preview) "دوربین جلو · پیش‌نمایش" else "قرینهٔ تصویر · دوربین جلو رو به بالا")
-                    if (preview && isStillFacingUp()) {
-                        try {
-                            session.setRepeatingRequest(request, null, worker)
-                            repeating = true
-                        } catch (error: Exception) { fail("Preview could not start", error) }
-                    }
                     worker.post(cycle)
                 }
                 override fun onConfigureFailed(session: CameraCaptureSession) { session.close(); fail("Unsupported preview configuration") }
@@ -111,22 +134,36 @@ internal class PixelCamera(
         } catch (error: Exception) { fail("Camera operation failed", error) }
     }
 
-    private var repeating = false
     private val cycle = object : Runnable {
         override fun run() {
             if (closed.get()) return
             try {
+                val now = SystemClock.elapsedRealtime()
                 val allowed = isStillFacingUp()
-                if (preview) {
-                    if (allowed && !repeating) {
-                        capture?.let { stream?.setRepeatingRequest(it, null, worker) }
-                        repeating = true
-                    } else if (!allowed && repeating) {
-                        stream?.stopRepeating()
-                        repeating = false
+                if (allowed && !repeating) {
+                    capture?.let { stream?.setRepeatingRequest(it, null, worker) }
+                    repeating = true
+                    settleAt = now + 1800
+                } else if (!allowed && repeating) {
+                    stream?.stopRepeating()
+                    repeating = false
+                }
+                if (repeating && lockAvailable) {
+                    val open = evidence?.let { !it.coveredNow } != false
+                    when {
+                        // پس از یک و نیم ثانیه تنظیم خودکار، نوردهی قفل می‌شود.
+                        !locked && relockAt == 0L && now >= settleAt && open -> {
+                            applyRequest(true); lockedAt = now; evidence?.exposureChanged()
+                        }
+                        // هر ۴۰ ثانیه، اگر چیزی روی عدسی نیست، نوردهی دوباره سنجیده می‌شود تا با نور اتاق جابه‌جا شود.
+                        locked && now - lockedAt > 40_000 && open && evidence?.calm == true -> {
+                            applyRequest(false); relockAt = now + 1400
+                        }
+                        // اگر در میانهٔ سنجش دوباره چیزی روی عدسی آمد، بی‌درنگ قفل می‌شود تا تاریکیِ سجده «روشن» نشود.
+                        !locked && relockAt != 0L && (now >= relockAt || evidence?.coveredNow == true) -> {
+                            relockAt = 0L; applyRequest(true); lockedAt = now; evidence?.exposureChanged()
+                        }
                     }
-                } else if (allowed) {
-                    capture?.let { stream?.capture(it, null, worker) }
                 }
                 worker.postDelayed(this, interval)
             } catch (error: Exception) { fail("Camera operation failed", error) }
@@ -167,6 +204,7 @@ internal class PixelCamera(
                 }
                 val bitmap = if (preview) previewFrame(image) else null
                 val detector = evidence ?: VisualEvidence(PoseSamples(context).matcher(), learned).also { evidence = it }
+                detector.exposureLocked = locked
                 onFrame(detector.observe(now, pixels, w, h, nearVoice()), bitmap, pixels)
             }
         } catch (error: Exception) { fail("Camera operation failed", error) }

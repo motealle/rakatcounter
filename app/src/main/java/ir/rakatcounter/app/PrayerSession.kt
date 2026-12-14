@@ -208,8 +208,9 @@ class PrayerSession : Service(), SensorEventListener {
             }
             val tracker = engine ?: return
             cameraZ = vector?.z ?: 0f
-            val monitoringAngle = placement.flatAndStill ||
-                guidedCamera && vector != null && tilt <= 66f && motion < .15f
+            // لرزش کف هنگام سجده نباید تصویر را قطع کند؛ رو به بالا بودن و نبود دست‌به‌گوشی کافی است.
+            val faceUp = vector != null && tilt <= 48f && motion < .45f
+            val monitoringAngle = placement.flatAndStill || faceUp
             cameraStill = floor && monitoringAngle && now - lastMotion < 1200
             if (!cameraStill && state.value.cameraPreview != null) {
                 state.value = state.value.copy(cameraPreview = null)
@@ -615,10 +616,13 @@ class PrayerSession : Service(), SensorEventListener {
                 replay?.frame(cueElapsed.at, luma)
                 engine?.let { replay?.reviewFrame(cueElapsed, it.reviewClock(cueElapsed.at), luma) }
                 vision = cueElapsed
+                val share = (cue.coverage * 100).toInt()
                 val title = when {
-                    cue.pose != null && cue.stableFor >= 350 -> "${cue.pose.title} · ${cue.model}"
+                    cue.pose != null && cue.stableFor >= 350 -> "${cue.pose.title} · ${cue.model} · پوشش $share٪"
+                    cue.pose != null -> "${cue.pose.title}؟ · در حال سنجش · پوشش $share٪"
+                    cue.reason.isNotEmpty() -> "${cue.reason} · پوشش $share٪"
                     !cue.framing -> "قاب نامطمئن · گوشی رو به بدن باشد"
-                    else -> "دوربین · منتظر تثبیت وضعیت"
+                    else -> "دوربین فعال · پوشش $share٪"
                 }
                 val view = state.value
                 if (view.cameraHint != title || view.framed != cue.framing || bitmap != null) {

@@ -20,8 +20,10 @@ internal data class PostureEstimate(
  * به‌خاطر جداسازی از `Fusion`، این لایه تصمیم شمارش را عوض نمی‌کند و فقط برآورد موازی و قابل مقایسه می‌دهد.
  */
 internal class PostureBelief(private val speed: () -> Int = { 100 }) {
-    private val n = stages.size
-    private val belief = DoubleArray(n) { if (it == 0) .70 else .06 }
+    /** شش وضعیت چرخه + یک وضعیت درونیِ «نشستن تشهد» که پس از سجدهٔ دوم می‌آید و در خروجی با «نشستن» یکی می‌شود. */
+    private val n = stages.size + 1
+    private val tashahhud = stages.size
+    private val belief = DoubleArray(n) { if (it == 0) .70 else .05 }
     private var at = -1L
     private var best = 0
     private var bestSince = 0L
@@ -31,12 +33,12 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
     private var lastMotion = 0f
 
     private fun mean(stage: Int): Long = when (stage) {
-        0 -> 9000L; 1 -> 5000L; 2 -> 2500L; 3 -> 5000L; 4 -> 3500L; else -> 5000L
+        0 -> 9000L; 1 -> 5000L; 2 -> 2500L; 3 -> 5000L; 4 -> 3500L; 5 -> 5000L; else -> 9000L
     }.atPace(speed())
 
     @Synchronized
     fun reset() {
-        belief.indices.forEach { belief[it] = if (it == 0) .70 else .06 }
+        belief.indices.forEach { belief[it] = if (it == 0) .70 else .05 }
         at = -1L; best = 0; bestSince = 0L; takbirAt = -100_000L; lastWordAt = -100_000L; lastVisionAt = -100_000L
     }
 
@@ -90,7 +92,13 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
         val next = DoubleArray(n)
         for (s in 0 until n) {
             next[s] += belief[s] * (1.0 - hazard)
-            next[(s + 1) % n] += belief[s] * hazard
+            val moved = belief[s] * hazard
+            when (s) {
+                // پس از سجدهٔ دوم: یا برخاستن (رکعت بعد)، یا نشستن تشهد.
+                5 -> { next[0] += moved * .6; next[tashahhud] += moved * .4 }
+                tashahhud -> next[0] += moved
+                else -> next[s + 1] += moved
+            }
         }
         next.copyInto(belief)
         normalize()
@@ -112,6 +120,9 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
             pose == expected -> match
             // قنوت و دست‌های بالا هر دو «ایستاده»اند و فقط با قیام‌های چرخه هم‌خوانی دارند.
             (pose == CameraPose.Qunut || pose == CameraPose.Takbir) && expected == CameraPose.Stand -> match * .8
+            // قیام و نشستن هر دو «پوشش کم»‌اند و گاه از تصویر جدا نمی‌شوند؛ ترتیب چرخه (پس از سجده فقط نشستن یا برخاستن) تصمیم می‌گیرد.
+            pose == CameraPose.Stand && expected == CameraPose.Sit -> match
+            pose == CameraPose.Sit && expected == CameraPose.Stand -> miss * 1.8
             // سجده و نشستن از بالا شبیه‌اند؛ اشتباه میان آن دو محتمل‌تر از اشتباه با قیام است.
             pose == CameraPose.Sajda && expected == CameraPose.Sit || pose == CameraPose.Sit && expected == CameraPose.Sajda -> miss * 1.8
             else -> miss
@@ -130,18 +141,20 @@ internal class PostureBelief(private val speed: () -> Int = { 100 }) {
     }
 
     private fun estimate(now: Long): PostureEstimate {
+        val shown = DoubleArray(stages.size) { belief[it] }
+        shown[4] += belief[tashahhud]
         var top = 0
-        for (i in 1 until n) if (belief[i] > belief[top]) top = i
+        for (i in 1 until shown.size) if (shown[i] > shown[top]) top = i
         if (top != best) { best = top; bestSince = now }
         var second = if (top == 0) 1 else 0
-        for (i in 0 until n) if (i != top && belief[i] > belief[second]) second = i
+        for (i in shown.indices) if (i != top && shown[i] > shown[second]) second = i
         val sources = buildList {
             if (now - lastVisionAt in 0..2000) add("تصویر")
             if (now - lastWordAt in 0..4000) add("صدا")
             if (lastMotion > .25f) add("حرکت")
             add("زمان")
         }.joinToString("+")
-        return PostureEstimate(top, belief[top].toFloat(), second, belief[second].toFloat(),
+        return PostureEstimate(top, shown[top].toFloat(), second, shown[second].toFloat(),
             (now - bestSince).coerceAtLeast(0L), sources)
     }
 }

@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -81,21 +82,22 @@ import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
 private var darkPalette by mutableStateOf(true)
-private val Ink get() = if (darkPalette) Color(0xFF111418) else Color(0xFFF0F4F6)
-private val Panel get() = if (darkPalette) Color(0xFF20252B) else Color(0xFFFFFFFF)
-private val Line get() = if (darkPalette) Color(0xFF39434B) else Color(0xFFC9D8DE)
-private val Cream get() = if (darkPalette) Color(0xFFF2F6F8) else Color(0xFF141E26)
-private val Gold get() = if (darkPalette) Color(0xFF52E4D1) else Color(0xFF006459)
-private val Muted get() = if (darkPalette) Color(0xFFB6C2CC) else Color(0xFF506572)
-private val Mint get() = if (darkPalette) Color(0xFF8CEBDF) else Color(0xFF087767)
-private val Amber get() = if (darkPalette) Color(0xFFFFD35C) else Color(0xFF805500)
-private val Orange get() = if (darkPalette) Color(0xFFFFAA54) else Color(0xFF8F4600)
-private val Red get() = if (darkPalette) Color(0xFFFF907D) else Color(0xFFA6382C)
-private val Blue get() = if (darkPalette) Color(0xFF9CC9EE) else Color(0xFF245D81)
-private val Purple get() = if (darkPalette) Color(0xFFC6A8DD) else Color(0xFF70508A)
-private val Lime get() = if (darkPalette) Color(0xFFB9D7AA) else Color(0xFF466936)
+private val Ink get() = if (darkPalette) Color(0xFF0A1418) else Color(0xFFF7F2E7)
+private val Panel get() = if (darkPalette) Color(0xFF12232B) else Color(0xFFFFFDF8)
+private val Line get() = if (darkPalette) Color(0xFF254650) else Color(0xFFE2D6BB)
+private val Cream get() = if (darkPalette) Color(0xFFF4EFE3) else Color(0xFF1B2A30)
+private val Gold get() = if (darkPalette) Color(0xFFE3BB62) else Color(0xFF86600F)
+private val GoldLight get() = if (darkPalette) Color(0xFFF6DC9A) else Color(0xFFB88A25)
+private val Muted get() = if (darkPalette) Color(0xFFA9B9BD) else Color(0xFF5A686C)
+private val Mint get() = if (darkPalette) Color(0xFF66DCBB) else Color(0xFF0B7A62)
+private val Amber get() = if (darkPalette) Color(0xFFFFD66E) else Color(0xFF855600)
+private val Orange get() = if (darkPalette) Color(0xFFFFAB5E) else Color(0xFF944700)
+private val Red get() = if (darkPalette) Color(0xFFFF9585) else Color(0xFFA33A2E)
+private val Blue get() = if (darkPalette) Color(0xFF8FC6EE) else Color(0xFF245D81)
+private val Purple get() = if (darkPalette) Color(0xFFCBAEE6) else Color(0xFF70508A)
+private val Lime get() = if (darkPalette) Color(0xFFBCD9A2) else Color(0xFF466936)
 private val Sahel = FontFamily(Font(R.font.sahel), Font(R.font.sahel_bold, FontWeight.Bold))
-private val corners = RoundedCornerShape(26.dp)
+private val corners = RoundedCornerShape(24.dp)
 private val prayers = linkedMapOf("صبح" to 2, "ظهر" to 4, "عصر" to 4,
     "مغرب" to 3, "عشا" to 4, "نافله" to 2)
 private val places = listOf("جیب شلوار", "جیب پیراهن", "جیب عبا")
@@ -898,7 +900,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         BackHandler(tab != 0 && !active) { if (microphone) stopMicrophone(); tab = 0 }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            listOf(if (darkPalette) Color(0xFF252D35) else Color(0xFFDCEEEF), Ink, Ink)))) {
+            listOf(if (darkPalette) Color(0xFF173039) else Color(0xFFEFE3C6), Ink, Ink)))
+            .starLattice(Gold.copy(alpha = if (darkPalette) .075f else .09f))) {
             if (active && !demo) prayerClock?.let { WaitingGlow(it) }
             if (flash.value > 0f && takbirFlash.value == 0f && spokenFlash.value == 0f) {
                 val color = Color(0xFFFF901F)
@@ -926,17 +929,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 620.dp)
                 .align(Alignment.TopCenter).padding(horizontal = 20.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(46.dp).background(Panel, CircleShape).border(1.dp, Line, CircleShape),
-                        contentAlignment = Alignment.Center) { Label("◈", Gold, 25) }
+                    Emblem(Gold, GoldLight, 48.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Label("رکعت‌شمار", Cream, 23, true)
-                        Label("همراه نماز و تمرین", Muted, 13)
+                        Label("رکعت‌شمار", GoldLight, 25, true)
+                        Label("همراه نماز · مکبّر هوشمند", Muted, 13)
                     }
                     IconButton(onClick = ::toggleTheme, modifier = Modifier.semantics {
                         contentDescription = if (darkPalette) "تم روشن" else "تم تیره"
                     }) { Label(if (darkPalette) "☀" else "☾", Gold, 24) }
-                    Surface(shape = CircleShape, color = Panel) {
+                    Surface(shape = CircleShape, color = Panel, border = androidx.compose.foundation.BorderStroke(1.dp, Gold.copy(alpha = .45f))) {
                         Label("نسخهٔ ${fa(getString(R.string.snapshot_number))}", Gold, 12, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     }
                 }
@@ -952,11 +954,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Spacer(Modifier.height(4.dp))
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).background(Panel, corners).padding(4.dp),
+                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).background(Panel.copy(alpha = .94f), RoundedCornerShape(28.dp))
+                    .border(1.dp, Line, RoundedCornerShape(28.dp)).padding(5.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     listOf("شمارش", "تایم‌لاین", "حسگرها", "تنظیمات").forEachIndexed { index, title ->
                         TextButton(modifier = Modifier.weight(1f), enabled = !active || index <= 1,
-                            colors = ButtonDefaults.textButtonColors(containerColor = if (tab == index) Line else Color.Transparent),
+                            shape = RoundedCornerShape(22.dp),
+                            colors = ButtonDefaults.textButtonColors(containerColor = if (tab == index) Gold.copy(alpha = .17f) else Color.Transparent),
                             onClick = {
                                 if (tab == 2 && index != 2) stopMicrophone()
                                 if (tab == 3 && index != 3) {
@@ -2662,15 +2666,22 @@ private fun TimelineLane(name: String, ink: Color, begin: Long, end: Long,
 
 @Composable
 private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Panel, corners).border(1.dp, Line, corners).padding(18.dp),
+    Column(Modifier.fillMaxWidth()
+        .background(Brush.verticalGradient(listOf(Panel, Panel.copy(alpha = .86f).compositeOver(Ink))), corners)
+        .border(1.dp, Brush.verticalGradient(listOf(Gold.copy(alpha = .38f), Line, Line.copy(alpha = .6f))), corners)
+        .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
 @Composable
 private fun Primary(title: String, enabled: Boolean = true, action: () -> Unit) {
-    Button(onClick = action, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 51.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Ink),
-        shape = RoundedCornerShape(16.dp)) {
+    Button(onClick = action, enabled = enabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 53.dp)
+            .background(if (enabled) Brush.horizontalGradient(listOf(Gold, GoldLight, Gold)) else Brush.horizontalGradient(listOf(Line, Line)),
+                RoundedCornerShape(18.dp)),
+        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Ink,
+            disabledContainerColor = Color.Transparent),
+        shape = RoundedCornerShape(18.dp)) {
         Label(title, if (enabled) Ink else Muted, 15, true)
     }
 }
