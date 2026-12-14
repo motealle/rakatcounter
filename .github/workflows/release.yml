@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['release/version.txt', 'release/*.apk', 'release/*.signature.json', 'release/*/*.b64', 'tools/emulator-check.sh']
+    paths: ['release/version.txt', 'release/*.apk', 'release/*.signature.json', 'release/*/*.b64', 'tools/emulator-check.sh', 'tools/emulator-practice-check.py', '.github/workflows/release.yml']
 permissions:
   contents: write
   actions: read
