@@ -35,6 +35,19 @@ def press(text):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+def tap_node(node):
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+def press_scrolling(text, swipes=8, start=1300):
+    for _ in range(3):
+        node = lookup_scrolling(text, swipes, start)
+        if node is not None:
+            tap_node(node)
+            return
+        time.sleep(1.0)
+    raise RuntimeError(f"Could not find {text}")
+
 if os.environ.get("CHECK_REVIEW_MOSAIC") == "1":
     press("تایم‌لاین")
     if lookup("موزاییک تشخیص · ۲ فریم") is None:
@@ -178,8 +191,7 @@ if version >= 5:
     if lookup("حرکت") is None:
         raise RuntimeError("Live timeline has no movement lane")
     press("شمارش")
-    lookup_scrolling("پایان نماز", 8, 1300)
-    press("پایان نماز")
+    press_scrolling("پایان نماز")
     print("Live session correction and timeline passed")
 
     if version >= 7:
@@ -213,8 +225,7 @@ if version >= 5:
             during = adb("shell", "settings", "get", "global", "zen_mode").strip()
             if during != "1":
                 raise RuntimeError(f"Expected priority mode during the session, got {during}")
-            lookup_scrolling("پایان نماز", 8, 1300)
-            press("پایان نماز")
+            press_scrolling("پایان نماز")
             after = None
             for _ in range(15):
                 time.sleep(1.0)
