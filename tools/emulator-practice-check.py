@@ -72,14 +72,19 @@ if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm
     adb("shell", "pm", "grant", "ir.rakatcounter.app", "android.permission.CAMERA")
     press("حسگرها")
     press("نمایش تصویر دوربین جلو")
-    for _ in range(6):
-        if lookup("تصویر زندهٔ دوربین جلو") is not None:
+    live_frame = "کل قاب دوربین جلو" if version >= 31 else "تصویر زندهٔ دوربین جلو"
+    for _ in range(12):
+        if lookup(live_frame) is not None:
             break
         time.sleep(1)
     else:
         raise RuntimeError("The front camera test did not display a live frame")
     if version >= 21:
         engine = "تطبیق الگوی تصویر · روی دستگاه" if version >= 22 else "مدل نقاط بدن · ML Kit"
+        for _ in range(10):
+            if lookup("ثبت نمونهٔ موضع") is not None and lookup(engine) is not None:
+                break
+            time.sleep(1)
         if lookup("ثبت نمونهٔ موضع") is None or lookup(engine) is None:
             raise RuntimeError("The standalone ML Kit posture test did not display its result and sample controls")
         print("Standalone posture camera path passed")
@@ -88,7 +93,7 @@ if version >= 16 and "feature:android.hardware.camera.front" in adb("shell", "pm
         if lookup("لغو نمونه‌گیری") is None:
             raise RuntimeError("The guided pose calibration did not start")
         if version >= 25:
-            press("شروع شمارش معکوس · ۸ ثانیه")
+            press("شروع شمارش معکوس · ۵ ثانیه" if version >= 31 else "شروع شمارش معکوس · ۸ ثانیه")
         press("لغو نمونه‌گیری")
         print("Guided pose sample start and cancel passed")
     if version >= 24:
@@ -193,8 +198,12 @@ if version >= 5:
             if during != "1":
                 raise RuntimeError(f"Expected priority mode during the session, got {during}")
             press("پایان نماز")
-            time.sleep(1.0)
-            after = adb("shell", "settings", "get", "global", "zen_mode").strip()
+            after = None
+            for _ in range(15):
+                time.sleep(1.0)
+                after = adb("shell", "settings", "get", "global", "zen_mode").strip()
+                if after == before:
+                    break
             if after != before:
                 raise RuntimeError(f"Previous Do Not Disturb mode was not restored: {before} -> {after}")
             print("Temporary call rule activation and restoration passed")
