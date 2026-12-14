@@ -108,7 +108,10 @@ jobs:
           sha256sum "dist/RakatCounter-${VERSION}.apk" | sed 's@dist/@@' > dist/SHA256SUMS
           if gh release view "v${VERSION_NAME}" >/dev/null 2>&1; then
             gh release download "v${VERSION_NAME}" --pattern "RakatCounter-${VERSION}.apk" --dir existing
-            cmp "existing/RakatCounter-${VERSION}.apk" "dist/RakatCounter-${VERSION}.apk"
+            # The release is the immutable record. Builds are not byte-reproducible, so a rerun
+            # (e.g. after a failed FTP step) adopts the already released APK and its checksum.
+            cp "existing/RakatCounter-${VERSION}.apk" "dist/RakatCounter-${VERSION}.apk"
+            sha256sum "dist/RakatCounter-${VERSION}.apk" | sed 's@dist/@@' > dist/SHA256SUMS
             gh release download "v${VERSION_NAME}" --pattern "screen.png" --dir existing
             cp existing/screen.png dist/screen.png
           else
