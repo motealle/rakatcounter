@@ -163,9 +163,10 @@ try:
             if any(fetch(ftp, f"{version}/{name}") != data for name, data in snapshot.items()):
                 raise RuntimeError("Version exists with different bytes; increment the version")
         else:
-            expected = f"{int(versions[-1]) + 1:02}" if versions else "00"
-            if version != expected:
-                raise RuntimeError("Version must be the next number in the archive")
+            # Versions 29 and 30 were never published (their runs failed before publishing),
+            # so the archive may skip numbers; it must still only move forward.
+            if versions and int(version) <= int(versions[-1]):
+                raise RuntimeError("Version must be newer than the latest archived version")
             pending = "pending-" + run
             ftp.mkd(pending)
             for name, data in snapshot.items():
