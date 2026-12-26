@@ -79,6 +79,23 @@ def app_page(prefix, archive, stylesheet, home, footer):
         extra += "<p>در نسخهٔ ۲۵، نمونه‌گیری هر موضع با شروع دستی و فرصت بیشتر انجام می‌شود و قنوت جداگانه هم قابل ثبت است. تطبیق اذکار ضبط‌شده در همان پنجره آزمایش می‌شود.</p>"
     if int(version) >= 26:
         extra += "<p>در نسخهٔ ۲۶، نماز روی زمین یک ضبط فشردهٔ محلی برای بازبینی می‌سازد. اپ از موضع‌ها و زمان‌های تأییدشده یاد می‌گیرد و سپس صدا و تصویر را پاک می‌کند.</p>"
+    if int(version) >= 32:
+        return page("رکعت‌شمار برای اندروید", f"""
+<section class="hero"><div>
+  <span class="badge">اندروید · نسخهٔ {number} · بازسازی از صفر</span>
+  <h1>رکعت‌شمار</h1>
+  <p class="lead">گوشی را رو به بالا جلوی مهر بگذارید. هر بار که در سجده سرتان روی حسگر بالای صفحه می‌آید، یک سجده شمرده می‌شود و هر دو سجده یک رکعت.</p>
+  <div class="actions"><a class="cta" href="{prefix}{apk}" download>دانلود APK نسخهٔ {number}</a><a href="{archive}">آرشیو نسخه‌ها</a></div>
+  <p class="meta">اندروید ۸ به بالا · نسخهٔ {version_name} · بدون دوربین، میکروفن و موقعیت</p>
+</div><figure><img src="{prefix}screen.png" alt="اسکرین‌شات واقعی صفحهٔ اول در اندروید"><figcaption>صفحهٔ اول · نسخهٔ {number}</figcaption></figure></section>
+<section class="grid">
+<article><h2>یک لمس برای شروع</h2><p>صبح، ظهر، عصر، مغرب، عشا، نافله یا هر نماز یک تا چهار رکعتی.</p></article>
+<article><h2>شمارش با حسگر نزدیکی</h2><p>لرزش کوتاه برای سجده، دوتایی برای رکعت، سه‌تایی برای تشهد رکعت دوم و بلند برای پایان. اگر حسگر نبود، با لمس.</p></article>
+<article><h2>اصلاح آسان</h2><p>دکمهٔ «یک سجده برگرد»، صفحهٔ کم‌نور در نماز و فهرست نمازهای اخیر روی خود گوشی.</p></article>
+</section>
+<p class="meta"><a href="{prefix}signing-certificate.pem">گواهی عمومی امضا</a> · <a href="{prefix}SHA256SUMS">SHA-256 فایل نصب</a> · <a href="{prefix}technology.md" download>سند فنی</a><br><code>{html.escape(app_cert)}</code></p>
+<p class="meta">نسخهٔ ۳۲ بدون استفاده از کد نسخه‌های پیشین از نو نوشته شده است. نسخه‌های ۰۰ تا ۳۱ (دوربین، صدا، اوقات شرعی) در آرشیو می‌مانند.</p>
+""", stylesheet, home, footer)
     latest = int(version) >= 4
     lead = ("در جیب یا روی زمین، بدون کالیبراسیون دستی شروع کنید و شواهد هر تشخیص را در تایم‌لاین ببینید."
         if latest else "رکعت‌های نماز را با کالیبره‌کردن حرکت گوشی بشمارید و پیش از استفاده، نتیجه را در یک جلسهٔ تمرین بررسی کنید.")
@@ -176,8 +193,10 @@ try:
         if versions[-1] != version:
             raise RuntimeError("Latest landing must not be rolled back")
         stage = "publish archive"
+        notes = {"32": "بازسازی از صفر · شمارش با حسگر نزدیکی", "31": "آخرین نسخهٔ دوربین و صدا"}
         links = "".join(f'<article><h2><a href="{number}/">نسخهٔ {number.translate(fa)}</a></h2>'
-            f'<a href="{number}/RakatCounter-{number}.apk" download>دانلود APK</a></article>'
+            + (f'<p>{notes[number]}</p>' if number in notes else '')
+            + f'<a href="{number}/RakatCounter-{number}.apk" download>دانلود APK</a></article>'
             for number in reversed(versions))
         replace(ftp, "index.html", page("آرشیو رکعت‌شمار",
             f'<h1>نسخه‌ها</h1><div class="versions">{links}</div>', "../rakatcounter.css", "../"))

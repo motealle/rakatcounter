@@ -48,6 +48,28 @@ def press_scrolling(text, swipes=8, start=1300):
         time.sleep(1.0)
     raise RuntimeError(f"Could not find {text}")
 
+if version >= 32:
+    # Rebuilt app (32+): start a four-rak'at prayer, count two sajdas by touch, undo one, leave.
+    def wait_for(text, seconds=8):
+        for _ in range(seconds * 2):
+            if lookup(text) is not None:
+                return
+            time.sleep(0.5)
+        raise RuntimeError(f"Did not see {text}")
+    press("ظهر")
+    wait_for("رکعت ۱ از ۴")
+    press("ثبت سجده با لمس")
+    wait_for("سجدهٔ اول ثبت شد · سجدهٔ دوم")
+    press("ثبت سجده با لمس")
+    wait_for("رکعت ۲ از ۴")
+    press("یک سجده برگرد")
+    wait_for("رکعت ۱ از ۴")
+    press("پایان")
+    press("بله، پایان")
+    wait_for("رکعت‌شمار")
+    print("Rebuilt counter: start, two touch sajdas, undo and finish passed")
+    raise SystemExit(0)
+
 if os.environ.get("CHECK_REVIEW_MOSAIC") == "1":
     press("تایم‌لاین")
     if lookup("موزاییک تشخیص · ۲ فریم") is None:
